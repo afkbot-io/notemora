@@ -3,6 +3,7 @@ import { CopyButton } from "./ui";
 import {
   desktopKeychainItem,
   isMcpClient,
+  mcpAdapterPath,
   mcpClients,
   mcpConfig,
 } from "./mcp-config";
@@ -138,6 +139,13 @@ export function McpSetup() {
           Инструкция для агента
         </a>
         <CopyButton value={guideUrl}>Копировать ссылку</CopyButton>
+        <a
+          className="action-link"
+          href={mcpAdapterPath}
+          download="review-mcp.py"
+        >
+          Скачать review-mcp.py
+        </a>
         <a className="action-link" href={skillPath} download="SKILL.md">
           Скачать SKILL.md
         </a>

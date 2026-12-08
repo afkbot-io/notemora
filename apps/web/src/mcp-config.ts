@@ -1,3 +1,5 @@
+export const mcpAdapterPath = "/api/mcp/review-mcp.py";
+
 export const mcpClients = {
   codex: {
     name: "Codex",
@@ -39,7 +41,7 @@ export function mcpConfig(client: McpClient, origin: string) {
     "run",
     "--no-project",
     "--script",
-    origin + "/api/mcp/review-mcp.py",
+    origin + mcpAdapterPath,
   ];
   const server = { command: "uv", args: localArgs };
   switch (client) {

@@ -9,6 +9,7 @@ def test_standalone_mcp_is_available_without_cabinet_or_public_build(tmp_path):
         response = client.get("/api/mcp/review-mcp.py")
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/plain")
+        assert response.headers["content-disposition"] == 'attachment; filename="review-mcp.py"'
         assert "no-store" in response.headers["cache-control"]
         assert "set-cookie" not in response.headers
         assert response.text.startswith("# /// script\n")

@@ -108,6 +108,9 @@ test("прямая ссылка на токены, инструкция и ко�
   await expect(
     page.getByRole("link", { name: "Скачать SKILL.md" }),
   ).toHaveAttribute("href", "/skills/notemora/SKILL.md");
+  const adapter = page.getByRole("link", { name: "Скачать review-mcp.py" });
+  await expect(adapter).toHaveAttribute("href", "/api/mcp/review-mcp.py");
+  await expect(adapter).toHaveAttribute("download", "review-mcp.py");
   await page.getByText("Показать настройки", { exact: true }).click();
   const config = page.locator("pre");
   await expect(config).toContainText('env_vars = ["REVIEW_TOKEN"]');

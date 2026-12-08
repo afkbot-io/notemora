@@ -197,7 +197,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def mcp_adapter():
         """Раздаёт тот же адаптер, который установлен как review-mcp."""
         source = files("review_mcp").joinpath("server.py").read_bytes()
-        return Response(source, media_type="text/plain")
+        return Response(
+            source,
+            media_type="text/plain",
+            headers={"Content-Disposition": 'attachment; filename="review-mcp.py"'},
+        )
 
     @app.get("/readyz")
     def ready():
