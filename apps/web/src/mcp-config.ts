@@ -111,14 +111,16 @@ REVIEW_SERVICE_URL = ${JSON.stringify(origin)}`;
         null,
         2,
       );
-    case "cloud":
+    case "cloud": {
+      const projectsUrl = (origin + "/api/projects").replaceAll("'", "'\\''");
       return [
         "(",
         '  : "${REVIEW_TOKEN:?Задайте REVIEW_TOKEN в окружении}"',
         '  printf "Authorization: Bearer %s\\n" "$REVIEW_TOKEN" |',
         "    curl --fail-with-body --silent --show-error --max-time 20 \\",
-        `      --header @- ${JSON.stringify(origin + "/api/projects")}`,
+        `      --header @- '${projectsUrl}'`,
         ")",
       ].join("\n");
+    }
   }
 }
