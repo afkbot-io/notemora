@@ -138,6 +138,30 @@ def test_personal_token_limits_and_immediate_revoke(api, project):
         assert agent.get("/api/projects").status_code == 401
 
 
+def test_personal_token_combines_comment_and_site_permissions(api, project):
+    """Кабинет выпускает токен с ответами, снимками и публикацией одновременно."""
+    client, app = api
+    scopes = ["comments:read", "comments:write", "screenshots:read", "sites:publish"]
+    response = client.post(
+        "/api/tokens",
+        json={
+            "name": "Публикация и обсуждения",
+            "projectIds": [project["id"]],
+            "scopes": scopes,
+            "expiresInDays": 365,
+        },
+    )
+    assert response.status_code == 201
+    token = response.json()
+    assert set(token["scopes"]) == set(scopes)
+    with TestClient(app, headers={"Authorization": "Bearer " + token["secret"]}) as agent:
+        assert agent.get(f"/api/v1/projects/{project['id']}/sites").status_code == 200
+        assert (
+            agent.post(f"/api/v1/projects/{project['id']}/threads", json=new_comment()).status_code
+            == 201
+        )
+
+
 def test_image_attachment_is_private_validated_and_expires_with_comment(api, project):
     """Изображение доступно только участнику, не произвольный файл; TTL по сообщению."""
     client, app = api

@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -91,7 +91,7 @@ class MemberCreate(Wire):
 class TokenCreate(Wire):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     project_ids: list[UUID] = Field(min_length=1, max_length=50)
-    scopes: list[Scope] = Field(min_length=1, max_length=3)
+    scopes: list[Scope] = Field(min_length=1, max_length=len(get_args(Scope)))
     expires_in_days: int = Field(default=30, ge=1, le=365)
 
 
