@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
@@ -212,11 +212,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def favicon():
             return FileResponse(dist / "favicon.svg")
 
+        @app.get("/agents.md", include_in_schema=False)
+        @app.get("/skills/notemora/SKILL.md", include_in_schema=False)
+        def agent_guide(request: Request):
+            path = dist / request.url.path.removeprefix("/")
+            if not path.is_file():
+                raise HTTPException(404, "Инструкция недоступна")
+            return FileResponse(path, media_type="text/plain")
+
         @app.get("/")
         @app.get("/activate")
         @app.get("/authorize")
         @app.get("/sites", include_in_schema=False)
         @app.get("/sites/{site_path:path}", include_in_schema=False)
+        @app.get("/projects", include_in_schema=False)
+        @app.get("/people", include_in_schema=False)
+        @app.get("/tokens", include_in_schema=False)
         def index():
             return FileResponse(
                 dist / "index.html",

@@ -67,11 +67,15 @@ export function Projects({
           {projects.map((project) => (
             <article className="project-card" key={project.id}>
               <h2>{project.name}</h2>
-              <p className="muted">
-                {project.origins.length
-                  ? project.origins.join(", ")
-                  : "Нет внешних интеграций"}
-              </p>
+              {project.origins.length ? (
+                <ul className="muted">
+                  {project.origins.map((origin) => (
+                    <li key={origin}>{origin}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted">Нет внешних интеграций</p>
+              )}
               <details>
                 <summary>Подключить виджет</summary>
                 <p>Project ID</p>

@@ -3,7 +3,19 @@ import type { FormEvent } from "react";
 import { z } from "zod";
 import { date, message, request, tokenSchema } from "./api";
 import type { Project, Token } from "./api";
-import { Empty, Modal, Notice } from "./ui";
+import { CopyButton, Empty, Modal, Notice } from "./ui";
+import { McpSetup } from "./McpSetup";
+
+const scopeLabels = {
+  "comments:read": "Чтение комментариев",
+  "screenshots:read": "Просмотр снимков",
+  "comments:write": "Ответы и отметки",
+  "sites:publish": "Публикация сайтов",
+};
+const expirationDate = new Intl.DateTimeFormat("ru", {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
 
 export function Tokens({ projects }: { projects: Project[] }) {
   const [tokens, setTokens] = useState<Token[]>([]);
@@ -21,7 +33,18 @@ export function Tokens({ projects }: { projects: Project[] }) {
   }, [reload]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const projectIds = data.getAll("projects");
+    if (projectIds.length === 0 || projectIds.length > 50) {
+      setError(
+        projectIds.length === 0
+          ? "Выберите хотя бы один проект"
+          : "Для одного токена можно выбрать до 50 проектов",
+      );
+      form.querySelector<HTMLInputElement>('input[name="projects"]')?.focus();
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -32,7 +55,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
           method: "POST",
           body: {
             name: data.get("name"),
-            projectIds: data.getAll("projects"),
+            projectIds,
             scopes: [
               "comments:read",
               "screenshots:read",
@@ -54,6 +77,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
   }
   async function revoke(id: string) {
     setBusy(true);
+    setError("");
     try {
       await request("/tokens/" + id, z.undefined(), { method: "DELETE" });
       setConfirm("");
@@ -66,35 +90,33 @@ export function Tokens({ projects }: { projects: Project[] }) {
   }
   return (
     <>
-      <div className="section-toolbar">
-        <button
-          className="primary"
-          disabled={!projects.length}
-          onClick={() => {
-            setError("");
-            setCreating(true);
-          }}
-        >
-          Выпустить токен
-        </button>
-      </div>
-      {error && !creating && <Notice>{error}</Notice>}
-      {tokens.length ? (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Токен</th>
-                <th>Доступ</th>
-                <th>Срок и использование</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {tokens.map((token) => (
-                <tr key={token.id}>
-                  <td>
-                    <strong>{token.name}</strong>
+      <McpSetup />
+      <section className="token-section" aria-labelledby="token-title">
+        <div className="section-toolbar token-toolbar">
+          <h2 id="token-title">Персональные токены</h2>
+          <button
+            className="primary"
+            disabled={!projects.length}
+            onClick={() => {
+              setError("");
+              setCreating(true);
+            }}
+          >
+            Выпустить токен
+          </button>
+        </div>
+        {error && !creating && !secret && <Notice>{error}</Notice>}
+        {tokens.length ? (
+          <ul className="token-list">
+            {tokens.map((token) => {
+              const expired = Date.parse(token.expiresAt) <= Date.now();
+              const scopes = Object.entries(scopeLabels)
+                .filter(([scope]) => token.scopes.includes(scope))
+                .map(([, label]) => label);
+              return (
+                <li className="token-row" key={token.id}>
+                  <div>
+                    <h3>{token.name}</h3>
                     <span className="table-sub">
                       {token.projectIds
                         .map(
@@ -104,32 +126,36 @@ export function Tokens({ projects }: { projects: Project[] }) {
                         )
                         .join(", ")}
                     </span>
-                  </td>
-                  <td>
-                    {token.scopes.includes("comments:write")
-                      ? "Чтение и ответы"
-                      : "Только чтение"}
-                    <span className="table-sub">Снимки включены</span>
-                    {token.scopes.includes("sites:publish") && (
-                      <span className="table-sub">Публикация сайтов</span>
-                    )}
-                  </td>
-                  <td>
-                    {token.revoked ? (
-                      <span className="badge">Отозван</span>
+                  </div>
+                  <div>
+                    <span className="field-caption">Права</span>
+                    <ul className="token-scopes">
+                      {scopes.map((label) => (
+                        <li key={label}>{label}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <span className="field-caption">Срок действия</span>
+                    {token.revoked || expired ? (
+                      <span className="badge">
+                        {token.revoked ? "Отозван" : "Истёк"}
+                      </span>
                     ) : (
-                      date(token.expiresAt)
+                      <time dateTime={token.expiresAt}>
+                        До {expirationDate.format(new Date(token.expiresAt))}
+                      </time>
                     )}
                     <span className="table-sub">
                       {token.lastUsedAt
                         ? "Использован " + date(token.lastUsedAt)
                         : "Ещё не использован"}
                     </span>
-                  </td>
-                  <td>
-                    {!token.revoked &&
-                      (confirm === token.id ? (
-                        <div className="inline-actions">
+                  </div>
+                  {!token.revoked && !expired && (
+                    <div className="inline-actions token-actions">
+                      {confirm === token.id ? (
+                        <>
                           <button
                             className="danger"
                             disabled={busy}
@@ -137,37 +163,45 @@ export function Tokens({ projects }: { projects: Project[] }) {
                           >
                             Подтвердить отзыв
                           </button>
-                          <button onClick={() => setConfirm("")}>Отмена</button>
-                        </div>
+                          <button
+                            disabled={busy}
+                            onClick={() => setConfirm("")}
+                          >
+                            Отмена
+                          </button>
+                        </>
                       ) : (
-                        <button onClick={() => setConfirm(token.id)}>
+                        <button
+                          disabled={busy}
+                          onClick={() => setConfirm(token.id)}
+                        >
                           Отозвать
                         </button>
-                      ))}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <Empty title="Нет токенов" />
-      )}
-      <details className="setup-panel">
-        <summary>Подключить MCP</summary>
-        <pre>
-          <code>
-            {"REVIEW_SERVICE_URL=" +
-              location.origin +
-              "\nREVIEW_TOKEN=<токен>\nreview-mcp"}
-          </code>
-        </pre>
-      </details>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <Empty
+            title={
+              projects.length ? "Нет токенов" : "Вам пока недоступны проекты"
+            }
+          />
+        )}
+      </section>
       <Sessions />
       {creating && (
         <Modal
           title="Новый персональный токен"
-          close={() => setCreating(false)}
+          close={() => {
+            if (!busy) {
+              setCreating(false);
+              setError("");
+            }
+          }}
         >
           <form onSubmit={submit}>
             <label>
@@ -189,14 +223,18 @@ export function Tokens({ projects }: { projects: Project[] }) {
                 </label>
               ))}
             </fieldset>
+            <p className="muted small">
+              Токен даёт доступ к чтению комментариев и снимков в выбранных
+              проектах.
+            </p>
             <label className="check">
               <input type="checkbox" name="write" />
-              Чтение и ответы
+              Ответы и отметки
             </label>
             {projects.some((project) => project.role === "owner") && (
               <label className="check">
                 <input type="checkbox" name="publish" />
-                Публикация сайтов в проектах, где вы владелец
+                Публикация сайтов в выбранных проектах, где вы владелец
               </label>
             )}
             <label>
@@ -225,16 +263,9 @@ export function Tokens({ projects }: { projects: Project[] }) {
             aria-label="Новый персональный токен"
             data-review-private
           />
-          <button
-            className="primary full"
-            onClick={() =>
-              void navigator.clipboard
-                .writeText(secret)
-                .catch((error) => setError(message(error)))
-            }
-          >
+          <CopyButton className="primary" value={secret}>
             Копировать токен
-          </button>
+          </CopyButton>
         </Modal>
       )}
     </>

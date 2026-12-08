@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 export function Notice({ children }: { children: ReactNode }) {
   return (
@@ -23,6 +23,36 @@ export function Empty({
   );
 }
 
+export function CopyButton({
+  value,
+  children,
+  className,
+}: {
+  value: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [result, setResult] = useState("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setResult("Скопировано");
+    } catch {
+      setResult("Не удалось скопировать. Скопируйте вручную.");
+    }
+  }
+  return (
+    <span className="copy-control">
+      <button className={className} type="button" onClick={() => void copy()}>
+        {children}
+      </button>
+      <span className="copy-result" role="status">
+        {result}
+      </span>
+    </span>
+  );
+}
+
 export function Modal({
   title,
   close,
@@ -40,10 +70,22 @@ export function Modal({
     return () => dialog?.close();
   }, []);
   return (
-    <dialog ref={ref} aria-labelledby={id} onCancel={close}>
+    <dialog
+      ref={ref}
+      aria-labelledby={id}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+    >
       <header className="modal-header">
         <h2 id={id}>{title}</h2>
-        <button className="icon-button" aria-label="Закрыть" onClick={close}>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Закрыть"
+          onClick={close}
+        >
           ×
         </button>
       </header>

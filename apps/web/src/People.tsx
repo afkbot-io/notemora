@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { z } from "zod";
 import { message, request, userSchema } from "./api";
 import type { User } from "./api";
-import { Modal, Notice } from "./ui";
+import { CopyButton, Modal, Notice } from "./ui";
 
 export function People() {
   const [users, setUsers] = useState<User[]>([]);
@@ -93,8 +93,8 @@ export function People() {
           Пригласить участника
         </button>
       </div>
-      {error && <Notice>{error}</Notice>}
-      <div className="table-wrap">
+      {error && !adding && <Notice>{error}</Notice>}
+      <div className="table-wrap people-table">
         <table>
           <thead>
             <tr>
@@ -178,16 +178,9 @@ export function People() {
             data-review-private
             aria-label="Одноразовая ссылка активации"
           />
-          <button
-            className="primary full"
-            onClick={() =>
-              void navigator.clipboard
-                .writeText(activation)
-                .catch((error) => setError(message(error)))
-            }
-          >
+          <CopyButton className="primary" value={activation}>
             Копировать ссылку
-          </button>
+          </CopyButton>
         </Modal>
       )}
     </>

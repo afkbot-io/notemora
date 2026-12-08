@@ -19,19 +19,51 @@ import { Sites } from "./Sites";
 import { SiteViewer } from "./SiteViewer";
 import type { Site } from "./api";
 type Tab = "threads" | "sites" | "projects" | "people" | "tokens";
+const tabPaths = {
+  threads: "/",
+  sites: "/sites",
+  projects: "/projects",
+  people: "/people",
+  tokens: "/tokens",
+} satisfies Record<Tab, string>;
+const tabs: Tab[] = ["threads", "sites", "projects", "people", "tokens"];
+
+function currentTab() {
+  const path = location.pathname.replace(/\/$/, "") || "/";
+  return tabs.find((tab) => tabPaths[tab] === path);
+}
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<Tab>(() =>
-    ["/sites", "/sites/"].includes(location.pathname) ? "sites" : "threads",
+  const [selectedTab, setSelectedTab] = useState<Tab>(
+    () => currentTab() ?? "threads",
   );
+  const tab =
+    selectedTab === "people" && !me?.user.owner ? "threads" : selectedTab;
   const [siteProject, setSiteProject] = useState("");
   const [discussionSite, setDiscussionSite] = useState<Site>();
   const [projects, setProjects] = useState<Project[]>([]);
   const loadProjects = useCallback(async () => {
     setProjects(await request("/projects", z.array(projectSchema)));
+  }, []);
+  function openTab(tab: Tab) {
+    if (location.pathname !== tabPaths[tab])
+      history.pushState(null, "", tabPaths[tab]);
+    setSelectedTab(tab);
+    setError("");
+  }
+  useEffect(() => {
+    function restoreTab() {
+      const tab = currentTab();
+      if (tab) {
+        setSelectedTab(tab);
+        setError("");
+      }
+    }
+    addEventListener("popstate", restoreTab);
+    return () => removeEventListener("popstate", restoreTab);
   }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -53,7 +85,7 @@ export function App() {
     return () => controller.abort();
   }, []);
   useEffect(() => {
-    if (me && ["/", "/sites", "/sites/"].includes(location.pathname))
+    if (me && currentTab())
       void loadProjects().catch((error) => setError(message(error)));
   }, [me, loadProjects]);
   if (loading)
@@ -110,32 +142,37 @@ export function App() {
   }
   return (
     <div className="app-layout">
+      <a className="skip-link" href="#main-content">
+        К содержимому
+      </a>
       <aside className="sidebar">
         <a className="brand" href="/">
           <span className="brand-mark">n</span>Notemora
         </a>
         <nav aria-label="Разделы">
-          {(
-            [
-              "threads",
-              "sites",
-              "projects",
-              ...(me.user.owner ? ["people"] : []),
-              "tokens",
-            ] as Tab[]
-          ).map((key) => (
-            <button
-              key={key}
-              aria-current={tab === key ? "page" : undefined}
-              className={tab === key ? "nav-item active" : "nav-item"}
-              onClick={() => {
-                setTab(key);
-                setError("");
-              }}
-            >
-              {labels[key]}
-            </button>
-          ))}
+          {tabs
+            .filter((key) => key !== "people" || me.user.owner)
+            .map((key) => (
+              <a
+                key={key}
+                href={tabPaths[key]}
+                aria-current={tab === key ? "page" : undefined}
+                className={tab === key ? "nav-item active" : "nav-item"}
+                onClick={(event) => {
+                  if (
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  event.preventDefault();
+                  openTab(key);
+                }}
+              >
+                {labels[key]}
+              </a>
+            ))}
         </nav>
         <div className="sidebar-footer">
           <strong>{me.user.name}</strong>
@@ -145,7 +182,7 @@ export function App() {
           </button>
         </div>
       </aside>
-      <main className="workspace">
+      <main className="workspace" id="main-content" tabIndex={-1}>
         <header className="page-header">
           <div>
             <h1>{labels[tab]}</h1>
@@ -159,7 +196,7 @@ export function App() {
           <Discussions
             projects={projects}
             initialSite={discussionSite}
-            openProjects={() => setTab("projects")}
+            openProjects={() => openTab("projects")}
           />
         )}
         {tab === "sites" && (
@@ -168,7 +205,7 @@ export function App() {
             initialProject={siteProject}
             discuss={(site) => {
               setDiscussionSite(site);
-              setTab("threads");
+              openTab("threads");
             }}
           />
         )}
@@ -180,7 +217,7 @@ export function App() {
             reload={loadProjects}
             openSites={(projectId) => {
               setSiteProject(projectId);
-              setTab("sites");
+              openTab("sites");
             }}
           />
         )}

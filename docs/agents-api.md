@@ -12,7 +12,12 @@ Scopes API: `comments:read`, `screenshots:read`, `comments:write`, `sites:publis
 
 ## MCP stdio
 
-Команда процесса: `uv run --directory /путь/к/notemora review-mcp`.
+В кабинете «Токены» есть готовый конфиг Codex и ссылка `/agents.md`, которую
+можно передать агенту. [Инструкция](../apps/web/public/agents.md) и
+[скилл](../apps/web/public/skills/notemora/SKILL.md) доступны в репозитории.
+
+Установите зависимости в клоне командой `uv sync --frozen`.
+Команда адаптера — `uv --directory /путь/к/notemora run --frozen review-mcp`.
 Передайте через защищённое окружение MCP-клиента:
 
 ```text
