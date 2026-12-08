@@ -16,8 +16,15 @@ Scopes API: `comments:read`, `screenshots:read`, `comments:write`, `sites:publis
 можно передать агенту. [Инструкция](../apps/web/public/agents.md) и
 [скилл](../apps/web/public/skills/notemora/SKILL.md) доступны в репозитории.
 
-Установите зависимости в клоне командой `uv sync --frozen`.
-Команда адаптера — `uv --directory /путь/к/notemora run --frozen review-mcp`.
+Для подключения к работающему экземпляру достаточно uv. Используйте готовую
+команду из кабинета или подставьте адрес своего экземпляра:
+
+```sh
+uv run --no-project --script https://review.example.com/api/mcp/review-mcp.py
+```
+
+Этот URL отдаёт адаптер установленной версии. Для разработки из исходников
+доступна команда `uv --directory /путь/к/notemora run --frozen review-mcp`.
 Передайте через защищённое окружение MCP-клиента:
 
 ```text

@@ -36,9 +36,8 @@ function LocalSetup({
       <li>
         Установите{" "}
         <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>
-        , клонируйте{" "}
-        <a href="https://github.com/afkbot-io/notemora">Notemora</a> и выполните{" "}
-        <code>uv sync --frozen</code> в папке клона.
+        . При первом запуске он скачает MCP-адаптер с этого сервера и установит
+        его зависимости в отдельное окружение.
       </li>
       <li>
         Выпустите токен для нужных проектов.{" "}
@@ -80,7 +79,8 @@ function LocalSetup({
             )}
           </>
         )}{" "}
-        Укажите путь к клону и перезапустите клиент.{" "}
+        Перезапустите клиент. Если он не видит uv, укажите полный путь к нему в
+        конфиге.{" "}
         {client === "claude-code" && (
           <>
             При запросе подтвердите подключение в <code>/mcp</code>.{" "}
@@ -181,6 +181,14 @@ export function McpSetup() {
           {docs && (
             <a className="action-link" href={docs}>
               Документация клиента
+            </a>
+          )}
+          {client !== "cloud" && (
+            <a
+              className="action-link"
+              href="https://github.com/afkbot-io/notemora"
+            >
+              Исходный код
             </a>
           )}
         </div>

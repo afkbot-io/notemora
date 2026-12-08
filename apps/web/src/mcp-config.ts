@@ -1,11 +1,3 @@
-const localArgs = [
-  "--directory",
-  "/absolute/path/to/notemora",
-  "run",
-  "--frozen",
-  "review-mcp",
-];
-
 export const mcpClients = {
   codex: {
     name: "Codex",
@@ -43,16 +35,18 @@ export function desktopKeychainItem(origin: string) {
 
 export function mcpConfig(client: McpClient, origin: string) {
   const env = { REVIEW_SERVICE_URL: origin };
+  const localArgs = [
+    "run",
+    "--no-project",
+    "--script",
+    origin + "/api/mcp/review-mcp.py",
+  ];
   const server = { command: "uv", args: localArgs };
   switch (client) {
     case "codex":
       return `[mcp_servers.notemora]
 command = "uv"
-args = [
-  "--directory",
-  "/absolute/path/to/notemora",
-  "run", "--frozen", "review-mcp"
-]
+args = ${JSON.stringify(localArgs)}
 env_vars = ["REVIEW_TOKEN"]
 
 [mcp_servers.notemora.env]

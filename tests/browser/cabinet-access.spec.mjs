@@ -111,7 +111,8 @@ test("прямая ссылка на токены, инструкция и ко�
   await page.getByText("Показать настройки", { exact: true }).click();
   const config = page.locator("pre");
   await expect(config).toContainText('env_vars = ["REVIEW_TOKEN"]');
-  await expect(config).toContainText(origin);
+  await expect(config).toContainText(`${origin}/api/mcp/review-mcp.py`);
+  await expect(config).not.toContainText("--directory");
   await page.getByRole("button", { name: "Копировать конфиг" }).click();
   expect(await page.evaluate(() => window.copiedText)).toBe(
     await config.textContent(),
@@ -155,6 +156,9 @@ test("выбор клиента подставляет подходящий ко
   });
   await expect(picker).toHaveValue("codex");
   await page.getByText("Показать настройки", { exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Исходный код" }),
+  ).toHaveAttribute("href", "https://github.com/afkbot-io/notemora");
   const config = page.locator("pre");
   const readConfig = async () => JSON.parse(await config.textContent());
 
@@ -164,11 +168,10 @@ test("выбор клиента подставляет подходящий ко
     type: "stdio",
     command: "uv",
     args: [
-      "--directory",
-      "/absolute/path/to/notemora",
       "run",
-      "--frozen",
-      "review-mcp",
+      "--no-project",
+      "--script",
+      `${origin}/api/mcp/review-mcp.py`,
     ],
     env: { REVIEW_SERVICE_URL: origin, REVIEW_TOKEN: "${REVIEW_TOKEN}" },
   });

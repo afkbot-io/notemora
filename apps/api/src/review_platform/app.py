@@ -3,13 +3,14 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from importlib.resources import files
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.staticfiles import StaticFiles
 
 from . import auth_routes, project_routes, review_routes, site_routes
@@ -191,6 +192,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/version")
     def version():
         return {"service": "notemora", "commit": settings.commit_sha}
+
+    @app.get("/api/mcp/review-mcp.py", include_in_schema=False)
+    def mcp_adapter():
+        """Раздаёт тот же адаптер, который установлен как review-mcp."""
+        source = files("review_mcp").joinpath("server.py").read_bytes()
+        return Response(source, media_type="text/plain")
 
     @app.get("/readyz")
     def ready():

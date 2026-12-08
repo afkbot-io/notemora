@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.13,<3.15"
+# dependencies = ["httpx==0.28.1", "mcp==1.30.0"]
+# ///
 """Stdio MCP над тем же API; полномочия задаются серверным PAT, а не инструментом."""
 
 import os
@@ -8,8 +12,8 @@ from uuid import UUID
 
 import httpx
 from mcp.server.fastmcp import FastMCP, Image
-from review_platform.sites import MAX_ARCHIVE
 
+MAX_ARCHIVE = 8 * 1024 * 1024
 mcp = FastMCP("Notemora")
 
 
