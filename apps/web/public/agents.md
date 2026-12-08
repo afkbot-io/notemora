@@ -21,6 +21,32 @@
    окружения, где уже задана переменная, или используйте защищённую настройку
    окружения вашего клиента. Секрет храните вне репозитория и переписки.
 
+### Выбрать клиент
+
+В [«Токенах»](/tokens) выберите MCP-клиент и скопируйте готовый конфиг с
+адресом вашего экземпляра. Подставьте путь к клону. При добавлении записи
+сохраните остальные серверы из своего файла.
+
+| Клиент                                                                                                                             | Куда добавить                                       | Откуда берётся токен                 |
+| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------ |
+| [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)                                                                     | `~/.codex/config.toml`                              | `env_vars = ["REVIEW_TOKEN"]`        |
+| [Claude Code](https://code.claude.com/docs/en/mcp)                                                                                 | `.mcp.json` в корне рабочего проекта                | Ссылка `${REVIEW_TOKEN}` в `env`     |
+| [Claude Desktop (macOS)](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop) | Settings → Developer → Edit Config                  | Связка ключей macOS                  |
+| [Cursor](https://cursor.com/guides/coding-agent-mcp)                                                                               | `~/.cursor/mcp.json` или `.cursor/mcp.json` проекта | Ссылка `${env:REVIEW_TOKEN}` в `env` |
+| [GitHub Copilot CLI и режим Copilot в VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)              | `~/.copilot/mcp-config.json`                        | Ссылка `${REVIEW_TOKEN}` в `env`     |
+
+Если клиент запущен через графический интерфейс, полностью закройте его и
+запустите из окружения с нужной переменной. Если клиент не видит uv, укажите
+полный путь к исполняемому файлу. В Claude Desktop на macOS создайте в
+Связке ключей элемент с именем `Notemora MCP (<домен>)`, учётной записью
+`notemora-mcp` и токеном в поле пароля. Используйте имя из кабинета, укажите
+полный путь к uv и разрешите запрос на чтение записи при запуске.
+
+Для другого клиента с поддержкой stdio перенесите в его настройки команду
+`uv --directory /absolute/path/to/notemora run --frozen review-mcp` и
+переменные `REVIEW_SERVICE_URL` и `REVIEW_TOKEN`. Проверьте подключение
+вызовом `list_projects`.
+
 ### Пример для Codex
 
 Добавьте блок в пользовательский `~/.codex/config.toml`. Подставьте абсолютный
@@ -43,17 +69,62 @@ REVIEW_SERVICE_URL = "https://notemora.example.com"
 
 [Документация Codex по MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
-Для другого клиента с поддержкой stdio используются та же команда, аргументы
-и переменные окружения. Если агент не может запускать локальные процессы,
-адаптер нужно настроить в среде, где работает MCP-клиент.
+### Пример для Claude Code
+
+Добавьте запись в `.mcp.json` рабочего проекта. Запустите Claude Code из
+окружения с `REVIEW_TOKEN`. В `/mcp` проверьте состояние подключения и
+одобрите сервер проекта, если появится запрос.
+
+```json
+{
+  "mcpServers": {
+    "notemora": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/absolute/path/to/notemora",
+        "run",
+        "--frozen",
+        "review-mcp"
+      ],
+      "env": {
+        "REVIEW_SERVICE_URL": "https://notemora.example.com",
+        "REVIEW_TOKEN": "${REVIEW_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+### Веб, облачные задачи и CI
+
+Пользовательские коннекторы в [claude.ai](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+и веб-версии ChatGPT требуют удалённого MCP по HTTPS. У Notemora есть
+локальный MCP и HTTPS REST API. Адрес REST API не подходит для поля URL
+веб-коннектора.
+
+В облачной задаче с терминалом или в CI разрешите исходящие запросы к домену
+Notemora и задайте `REVIEW_TOKEN` как секрет **на этапе выполнения задачи**.
+Для Codex Cloud используйте собственную переменную окружения из
+[Personal vault](https://learn.chatgpt.com/docs/environments/cloud-environments).
+Выберите в кабинете «Веб, облако и CI» и скопируйте команду для проверки
+`GET /api/projects`. Операции с проектами, комментариями и ZIP описаны
+в [контракте REST](https://github.com/afkbot-io/notemora/blob/main/docs/agents-api.md#rest).
+
+Если среда запускает локальные MCP-процессы, установите в ней uv и клон
+Notemora, затем используйте настройки **stdio**. Файл ZIP для MCP должен
+находиться в той же среде, где работает адаптер.
 
 ## Скилл
 
-Сохраните [SKILL.md](/skills/notemora/SKILL.md) как
-`.agents/skills/notemora/SKILL.md` в своём проекте Codex. Откройте новую
-сессию и вызовите `$notemora` или попросите выполнить задачу в Notemora.
-Для другого агента используйте поддерживаемую им папку скиллов.
-Скилл задаёт порядок работы, а инструменты появляются после подключения MCP.
+Сохраните [SKILL.md](/skills/notemora/SKILL.md) в рабочем проекте:
+
+- Codex — в `.agents/skills/notemora/SKILL.md`. Откройте новую сессию и вызовите `$notemora`.
+- Claude Code — в `.claude/skills/notemora/SKILL.md`. Откройте новую сессию и вызовите `/notemora`.
+
+Для другого агента используйте поддерживаемую им папку скиллов. Скилл
+задаёт порядок работы, а инструменты доступны после настройки MCP.
 
 ## Порядок работы агента
 

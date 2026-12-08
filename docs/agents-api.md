@@ -12,7 +12,7 @@ Scopes API: `comments:read`, `screenshots:read`, `comments:write`, `sites:publis
 
 ## MCP stdio
 
-В кабинете «Токены» есть готовый конфиг Codex и ссылка `/agents.md`, которую
+В кабинете «Токены» есть выбор MCP-клиента и ссылка `/agents.md`, которую
 можно передать агенту. [Инструкция](../apps/web/public/agents.md) и
 [скилл](../apps/web/public/skills/notemora/SKILL.md) доступны в репозитории.
 

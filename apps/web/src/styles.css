@@ -464,6 +464,11 @@ td button {
 .copy-result:not(:empty) {
   margin-top: 4px;
 }
+.mcp-client {
+  width: min(100%, 340px);
+  display: grid;
+  gap: 7px;
+}
 .mcp-config {
   border-top: 1px solid #e8edf4;
   overflow-wrap: anywhere;
@@ -479,11 +484,22 @@ td button {
   margin-block: 12px;
   max-width: 75ch;
 }
+.mcp-details {
+  max-width: 75ch;
+  margin-block: 12px;
+  display: grid;
+  gap: 8px;
+}
 .mcp-config li + li {
   margin-top: 5px;
 }
 .mcp-config pre {
   margin: 0 0 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mcp-skill {
+  margin-top: 10px;
 }
 .token-section {
   margin-top: 24px;

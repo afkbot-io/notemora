@@ -1,25 +1,127 @@
+import { useState } from "react";
 import { CopyButton } from "./ui";
+import {
+  desktopKeychainItem,
+  isMcpClient,
+  mcpClients,
+  mcpConfig,
+} from "./mcp-config";
+import type { McpClient } from "./mcp-config";
 
 const guidePath = "/agents.md";
 const skillPath = "/skills/notemora/SKILL.md";
 
-export function McpSetup() {
-  const guideUrl = new URL(guidePath, location.origin).href;
-  const config = `[mcp_servers.notemora]
-command = "uv"
-args = ["--directory", "/absolute/path/to/notemora", "run", "--frozen", "review-mcp"]
-env_vars = ["REVIEW_TOKEN"]
+const configFiles = {
+  codex: "~/.codex/config.toml",
+  "claude-code": ".mcp.json",
+  "claude-desktop": "claude_desktop_config.json",
+  cursor: "~/.cursor/mcp.json",
+  vscode: "~/.copilot/mcp-config.json",
+};
 
-[mcp_servers.notemora.env]
-REVIEW_SERVICE_URL = ${JSON.stringify(location.origin)}`;
+const skillFiles = {
+  codex: ".agents/skills/notemora/SKILL.md",
+  "claude-code": ".claude/skills/notemora/SKILL.md",
+};
+
+function LocalSetup({
+  client,
+  origin,
+}: {
+  client: Exclude<McpClient, "cloud">;
+  origin: string;
+}) {
+  return (
+    <ol>
+      <li>
+        Установите{" "}
+        <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>
+        , клонируйте{" "}
+        <a href="https://github.com/afkbot-io/notemora">Notemora</a> и выполните{" "}
+        <code>uv sync --frozen</code> в папке клона.
+      </li>
+      <li>
+        Выпустите токен для нужных проектов.{" "}
+        {client === "claude-desktop" ? (
+          <>
+            В Связке ключей macOS создайте запись{" "}
+            <code>{desktopKeychainItem(origin)}</code> с учётной записью{" "}
+            <code>notemora-mcp</code>. В поле пароля вставьте токен.
+          </>
+        ) : (
+          <>
+            Задайте <code>REVIEW_TOKEN</code> в окружении, из которого
+            запускаете клиент.
+          </>
+        )}
+      </li>
+      <li>
+        {client === "other" ? (
+          <>
+            Добавьте локальный сервер с транспортом stdio. Перенесите команду,
+            аргументы и адрес из примера в поля клиента и передайте адаптеру
+            <code> REVIEW_TOKEN</code> из окружения.
+          </>
+        ) : (
+          <>
+            Добавьте запись в <code>{configFiles[client]}</code>, сохранив
+            остальные настройки.{" "}
+            {client === "claude-desktop" && (
+              <>
+                Файл открывается через Settings → Developer → Edit Config.
+                Подставьте полный путь к uv и разрешите приложению прочитать
+                запись в Связке ключей.{" "}
+              </>
+            )}
+            {client === "claude-code" && (
+              <>
+                Файл лежит в корне вашего рабочего проекта. Подтвердите запуск
+                сервера через <code>/mcp</code>.{" "}
+              </>
+            )}
+            {client === "vscode" && (
+              <>Этот вариант для Copilot CLI и режима Copilot в VS Code. </>
+            )}
+          </>
+        )}{" "}
+        Укажите путь к клону. Перезапустите клиент и вызовите{" "}
+        <code>list_projects</code>.
+      </li>
+    </ol>
+  );
+}
+
+function CloudSetup() {
+  return (
+    <div className="mcp-details">
+      <p>
+        Для <code>claude.ai</code> и веб-коннектора ChatGPT нужен удалённый MCP
+        по HTTPS. Notemora предоставляет локальный MCP и HTTPS API.
+      </p>
+      <p>
+        В облачной задаче с терминалом или в CI разрешите доступ к домену
+        Notemora, передайте токен как защищённую переменную{" "}
+        <code>REVIEW_TOKEN</code> и проверьте список проектов командой ниже.
+      </p>
+    </div>
+  );
+}
+
+export function McpSetup() {
+  const [client, setClient] = useState<McpClient>("codex");
+  const origin = location.origin;
+  const guideUrl = new URL(guidePath, origin).href;
+  const config = mcpConfig(client, origin);
+  const { name, docs } = mcpClients[client];
+  const skill =
+    client === "codex" || client === "claude-code" ? skillFiles[client] : "";
 
   return (
     <section className="setup-panel mcp-setup" aria-labelledby="mcp-title">
       <div>
         <h2 id="mcp-title">Подключение MCP</h2>
         <p className="muted">
-          Передайте агенту ссылку на инструкцию. Она описывает подключение,
-          работу с обсуждениями и публикацию сайтов.
+          Выберите клиент или передайте агенту ссылку на инструкцию.
         </p>
       </div>
       <div className="setup-actions">
@@ -36,30 +138,53 @@ REVIEW_SERVICE_URL = ${JSON.stringify(location.origin)}`;
           Скачать SKILL.md
         </a>
       </div>
+      <div className="mcp-client">
+        <label htmlFor="mcp-client">MCP-клиент</label>
+        <select
+          id="mcp-client"
+          value={client}
+          onChange={(event) => {
+            if (isMcpClient(event.target.value)) setClient(event.target.value);
+          }}
+        >
+          {Object.entries(mcpClients).map(([id, option]) => (
+            <option key={id} value={id}>
+              {option.name}
+            </option>
+          ))}
+        </select>
+      </div>
       <details className="mcp-config">
-        <summary>Настроить Codex</summary>
-        <ol>
-          <li>
-            Клонируйте{" "}
-            <a href="https://github.com/afkbot-io/notemora">
-              репозиторий Notemora
-            </a>
-            . Запустите <code>uv sync --frozen</code> в его папке.
-          </li>
-          <li>
-            Выпустите токен для нужных проектов. Передайте его в окружение Codex
-            через <code>REVIEW_TOKEN</code>.
-          </li>
-          <li>
-            Добавьте конфиг в <code>~/.codex/config.toml</code>, укажите путь к
-            клону и перезапустите Codex. Попросите вызвать{" "}
-            <code>list_projects</code>.
-          </li>
-        </ol>
-        <pre tabIndex={0} aria-label="Конфиг MCP для Codex" translate="no">
+        <summary>Показать настройки</summary>
+        {client === "cloud" ? (
+          <CloudSetup />
+        ) : (
+          <LocalSetup client={client} origin={origin} />
+        )}
+        <pre
+          tabIndex={0}
+          aria-label={
+            client === "cloud" ? "Проверка API" : `Конфиг MCP для ${name}`
+          }
+          translate="no"
+        >
           <code>{config}</code>
         </pre>
-        <CopyButton value={config}>Копировать конфиг</CopyButton>
+        <div className="setup-actions">
+          <CopyButton key={client} value={config}>
+            {client === "cloud" ? "Копировать команду" : "Копировать конфиг"}
+          </CopyButton>
+          {docs && (
+            <a className="action-link" href={docs}>
+              Документация клиента
+            </a>
+          )}
+        </div>
+        {skill && (
+          <p className="mcp-skill muted">
+            Сохраните скилл как <code>{skill}</code> в рабочем проекте.
+          </p>
+        )}
       </details>
     </section>
   );

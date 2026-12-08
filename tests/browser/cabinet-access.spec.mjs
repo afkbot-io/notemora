@@ -108,7 +108,7 @@ test("прямая ссылка на токены, инструкция и ко�
   await expect(
     page.getByRole("link", { name: "Скачать SKILL.md" }),
   ).toHaveAttribute("href", "/skills/notemora/SKILL.md");
-  await page.getByText("Настроить Codex", { exact: true }).click();
+  await page.getByText("Показать настройки", { exact: true }).click();
   const config = page.locator("pre");
   await expect(config).toContainText('env_vars = ["REVIEW_TOKEN"]');
   await expect(config).toContainText(origin);
@@ -142,4 +142,69 @@ test("прямая ссылка на токены, инструкция и ко�
   ).toBe(true);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+});
+
+test("выбор клиента подставляет подходящий конфиг и способ передачи токена", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 850 });
+  await page.goto(`${origin}/tokens`);
+  const picker = page.getByRole("combobox", {
+    name: "MCP-клиент",
+    exact: true,
+  });
+  await expect(picker).toHaveValue("codex");
+  await page.getByText("Показать настройки", { exact: true }).click();
+  const config = page.locator("pre");
+  const readConfig = async () => JSON.parse(await config.textContent());
+
+  await picker.selectOption("claude-code");
+  await expect(page.getByText(".mcp.json", { exact: true })).toBeVisible();
+  expect((await readConfig()).mcpServers.notemora).toMatchObject({
+    type: "stdio",
+    command: "uv",
+    args: [
+      "--directory",
+      "/absolute/path/to/notemora",
+      "run",
+      "--frozen",
+      "review-mcp",
+    ],
+    env: { REVIEW_SERVICE_URL: origin, REVIEW_TOKEN: "${REVIEW_TOKEN}" },
+  });
+  await expect(
+    page.getByText(".claude/skills/notemora/SKILL.md", { exact: true }),
+  ).toBeVisible();
+
+  await picker.selectOption("claude-desktop");
+  const desktop = (await readConfig()).mcpServers.notemora;
+  expect(desktop.command).toBe("/bin/sh");
+  expect(desktop.env).toEqual({ REVIEW_SERVICE_URL: origin });
+  expect(desktop.args).toContain("Notemora MCP (notemora.example.test)");
+
+  await picker.selectOption("cursor");
+  expect((await readConfig()).mcpServers.notemora.env.REVIEW_TOKEN).toBe(
+    "${env:REVIEW_TOKEN}",
+  );
+
+  await picker.selectOption("vscode");
+  expect((await readConfig()).mcpServers.notemora.env.REVIEW_TOKEN).toBe(
+    "${REVIEW_TOKEN}",
+  );
+
+  await picker.selectOption("other");
+  expect(await readConfig()).toMatchObject({
+    command: "uv",
+    transport: "stdio",
+  });
+
+  await picker.selectOption("cloud");
+  await expect(config).toContainText(origin + "/api/projects");
+  await expect(page.getByText("claude.ai", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Копировать команду" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
 });
