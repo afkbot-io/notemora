@@ -3,7 +3,16 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -74,6 +83,7 @@ class Credential(Base):
     project_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
     scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
     origin: Mapped[str] = mapped_column(String(400), default="")
+    site_id: Mapped[str | None] = mapped_column(String(36))
     parent_id: Mapped[str | None] = mapped_column(
         ForeignKey("credentials.id", ondelete="CASCADE"), nullable=True
     )
@@ -102,6 +112,28 @@ class LoginAttempt(Base):
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class PublishedSite(Base):
+    __tablename__ = "published_sites"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(160))
+    version: Mapped[int] = mapped_column(Integer)
+    spa: Mapped[bool] = mapped_column(Boolean)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class PublishedSiteFile(Base):
+    __tablename__ = "published_site_files"
+    site_id: Mapped[str] = mapped_column(
+        ForeignKey("published_sites.id", ondelete="CASCADE"), primary_key=True
+    )
+    path: Mapped[str] = mapped_column(String(512), primary_key=True)
+    content: Mapped[bytes]
+
+
 class Thread(Base):
     __tablename__ = "threads"
     __table_args__ = (UniqueConstraint("project_id", "surface", "page_key", "anchor_digest"),)
@@ -119,10 +151,16 @@ class Thread(Base):
 
 class Comment(Base):
     __tablename__ = "comments"
+    __table_args__ = (
+        CheckConstraint("status IN ('open', 'fixed', 'confirmed')", name="comments_status_valid"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     body: Mapped[str] = mapped_column(Text)
+    # Связь переживает удаление родителя: у ответа собственный срок хранения.
+    parent_comment_id: Mapped[str | None] = mapped_column(String(36))
+    status: Mapped[str] = mapped_column(String(20), server_default="open")
     capture_state: Mapped[str] = mapped_column(String(20), default="none")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

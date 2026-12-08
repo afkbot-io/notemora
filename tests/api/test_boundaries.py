@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 import os
 import socket
 import sys
@@ -135,8 +136,6 @@ def test_csrf_cookie_cannot_be_used_from_widget_origin(api, project):
 def test_invalid_nonfinite_coordinates_and_body_limit(api, project):
     """Некорректный JSON не вызывает 500 и не отражает ввод в сообщении об ошибке."""
     client, _ = api
-    import json
-
     data = new_comment()
     data["anchor"]["x"] = float("nan")
     result = client.post(
@@ -153,7 +152,7 @@ def test_invalid_nonfinite_coordinates_and_body_limit(api, project):
     )
 
 
-def test_mcp_stdio_calls_real_http_and_reads_screenshot(api, project):
+def test_mcp_stdio_reads_screenshot_and_updates_discussion(api, project):
     """Настоящий MCP ClientSession вызывает subprocess, который обращается к живому API."""
     client, app = api
     path = f"/api/v1/projects/{project['id']}"
@@ -162,16 +161,17 @@ def test_mcp_stdio_calls_real_http_and_reads_screenshot(api, project):
     uploaded = client.post(
         path + "/attachments", files={"file": ("x.png", image.getvalue(), "image/png")}
     ).json()
-    client.post(
+    discussion = client.post(
         path + "/threads",
         json={**new_comment(), "attachmentIds": [uploaded["id"]], "captureState": "captured"},
-    )
+    ).json()
+    comment_id = discussion["comments"][0]["id"]
     token = client.post(
         "/api/tokens",
         json={
             "name": "MCP",
             "projectIds": [project["id"]],
-            "scopes": ["comments:read", "screenshots:read"],
+            "scopes": ["comments:read", "comments:write", "screenshots:read"],
             "expiresInDays": 1,
         },
     ).json()
@@ -200,15 +200,61 @@ def test_mcp_stdio_calls_real_http_and_reads_screenshot(api, project):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             tools = await session.list_tools()
-            assert {"list_projects", "list_threads", "get_screenshot", "add_reply"} <= {
-                tool.name for tool in tools.tools
-            }
+            assert {
+                "list_projects",
+                "list_threads",
+                "get_thread",
+                "get_screenshot",
+                "add_reply",
+                "set_comment_status",
+            } <= {tool.name for tool in tools.tools}
             projects = await session.call_tool("list_projects", {})
             assert not projects.isError
             response = await session.call_tool(
                 "get_screenshot", {"project_id": project["id"], "attachment_id": uploaded["id"]}
             )
             assert not response.isError and response.content[0].type == "image"
+
+            async def call_discussion(tool: str, arguments: dict) -> dict:
+                result = await session.call_tool(tool, arguments)
+                assert not result.isError and result.content[0].type == "text"
+                return json.loads(result.content[0].text)
+
+            target = {"project_id": project["id"], "thread_id": discussion["id"]}
+            reply_args = {
+                **target,
+                "parent_comment_id": comment_id,
+                "request_id": str(uuid.uuid4()),
+                "body": "Прямой ответ через MCP",
+            }
+            reply = await call_discussion("add_reply", reply_args)
+            answer = reply["comments"][1]
+            assert answer["parentCommentId"] == comment_id
+            assert answer["body"] == reply_args["body"]
+            assert await call_discussion("add_reply", reply_args) == reply
+            nested = await session.call_tool(
+                "add_reply",
+                {**reply_args, "parent_comment_id": answer["id"], "request_id": str(uuid.uuid4())},
+            )
+            assert nested.isError
+
+            reference = {"project_id": project["id"], "comment_id": comment_id}
+            premature = await session.call_tool(
+                "set_comment_status", {**reference, "mark": "confirmed", "checked": True}
+            )
+            assert premature.isError
+            for mark, checked, expected in [
+                ("fixed", True, "fixed"),
+                ("confirmed", True, "confirmed"),
+                ("confirmed", False, "fixed"),
+                ("confirmed", True, "confirmed"),
+                ("fixed", False, "open"),
+            ]:
+                change = await call_discussion(
+                    "set_comment_status", {**reference, "mark": mark, "checked": checked}
+                )
+                assert change["comments"][0]["status"] == expected
+            assert await call_discussion("get_thread", target) == change
 
     try:
         asyncio.run(exercise())

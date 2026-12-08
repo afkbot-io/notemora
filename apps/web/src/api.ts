@@ -25,6 +25,16 @@ export const tokenSchema = z.object({
   lastUsedAt: z.string().nullable(),
   revoked: z.boolean(),
 });
+export const siteSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  version: z.number(),
+  spa: z.boolean(),
+  url: z.string().url().nullable(),
+  publishedAt: z.string(),
+  expiresAt: z.string(),
+});
 export const attachmentSchema = z.object({
   id: z.string(),
   width: z.number(),
@@ -39,6 +49,8 @@ export const threadSchema = z.object({
     pageTitle: z.string(),
     pageKey: z.string(),
     surface: z.string(),
+    siteId: z.string().optional(),
+    siteName: z.string().optional(),
     build: z.string(),
     url: z.string().optional(),
   }),
@@ -47,6 +59,8 @@ export const threadSchema = z.object({
     z.object({
       id: z.string(),
       body: z.string(),
+      parentCommentId: z.string().nullish(),
+      status: z.enum(["open", "fixed", "confirmed"]).optional(),
       author: z.object({ name: z.string(), id: z.string() }),
       createdAt: z.string(),
       expiresAt: z.string(),
@@ -59,8 +73,10 @@ export const threadSchema = z.object({
 export type Me = z.infer<typeof meSchema>;
 export type Project = z.infer<typeof projectSchema>;
 export type Thread = z.infer<typeof threadSchema>;
+export type CommentMark = "fixed" | "confirmed";
 export type User = z.infer<typeof userSchema>;
 export type Token = z.infer<typeof tokenSchema>;
+export type Site = z.infer<typeof siteSchema>;
 
 let csrf = "";
 export function setCsrf(value: string) {

@@ -7,14 +7,25 @@ import {
   visibleRect,
 } from "./anchors";
 import { createHighlighter } from "./highlight";
-import { signIn } from "./authorization";
+import {
+  publishedSiteSession,
+  resumeRedirectSignIn,
+  signIn,
+  startRedirectSignIn,
+} from "./authorization";
 import type { WidgetSession } from "./authorization";
 import { ReviewClient, ReviewError } from "./client";
 import type { MessageInput } from "./client";
 import { capture } from "./capture";
 import { placeToolbar } from "./toolbar";
 import type { Capture } from "./capture";
-import type { ReviewAnchor, ReviewContext, ReviewThread } from "./contracts";
+import type {
+  CommentMark,
+  ReviewAnchor,
+  ReviewComment,
+  ReviewContext,
+  ReviewThread,
+} from "./contracts";
 
 export { ReviewClient, ReviewError } from "./client";
 export { createProof } from "./authorization";
@@ -24,7 +35,9 @@ export * from "./contracts";
 export interface ReviewOptions {
   serviceUrl: string;
   projectId: string;
-  surface: "app" | "storybook";
+  surface: ReviewContext["surface"];
+  /** URL сессии для виджета в sandbox опубликованного сайта. */
+  siteSessionPath?: string;
   build?: string;
   commitSha?: string;
   page?: () => { key: string; title: string };
@@ -53,6 +66,7 @@ interface Selection {
   anchor: ReviewAnchor;
   context: ReviewContext;
   threadId?: string;
+  replyTo?: ReviewComment;
 }
 
 const element = <K extends keyof HTMLElementTagNameMap>(
@@ -106,7 +120,8 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     (service.protocol !== "https:" &&
       !(
         service.protocol === "http:" &&
-        ["127.0.0.1", "localhost", "[::1]"].includes(service.hostname)
+        (["127.0.0.1", "localhost", "[::1]"].includes(service.hostname) ||
+          service.hostname.endsWith(".localhost"))
       ))
   )
     throw new Error("Укажите HTTPS origin Notemora либо локальный loopback");
@@ -131,7 +146,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let active = false,
     panel = false,
     picking = false,
-    busy = false,
+    busy: "login" | "logout" | "send" | "mark" | "remove" | null = null,
     loading = false,
     destroyed = false,
     frame = 0,
@@ -158,15 +173,24 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   );
   function context(): ReviewContext {
     const provided = options.page?.();
-    const storyId = new URL(location.href).searchParams.get("id");
+    const url = new URL(location.href);
+    const storyId = url.searchParams.get("id");
+    let key = url.pathname;
+    if (options.surface === "storybook" && storyId) {
+      key = storyId;
+    } else if (options.surface === "site") {
+      if (
+        key.endsWith("/iframe.html") &&
+        /^[a-z0-9_-]{1,160}$/i.test(storyId ?? "")
+      ) {
+        key += "?id=" + storyId;
+      } else {
+        key += url.hash.match(/^#!?\/[^?#]*/)?.[0] ?? "";
+      }
+    }
     return {
       surface: options.surface,
-      pageKey: (
-        provided?.key ??
-        (options.surface === "storybook" && storyId
-          ? storyId
-          : location.pathname)
-      ).slice(0, 300),
+      pageKey: (provided?.key ?? key).slice(0, 300),
       pageTitle:
         (provided?.title ?? document.title ?? "Страница").slice(0, 300) ||
         "Страница",
@@ -182,8 +206,12 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       ? selected.context.pageKey + "\n" + selected.anchor.key
       : "";
   }
-  function draft() {
+  function draftKey() {
     const key = currentKey();
+    return selected?.replyTo ? JSON.stringify([key, selected.replyTo.id]) : key;
+  }
+  function draft() {
+    const key = draftKey();
     let value = drafts.get(key);
     if (!value) {
       value = { body: "", requestId: crypto.randomUUID() };
@@ -221,6 +249,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     loading = true;
     render();
     try {
+      if (
+        options.surface === "site" &&
+        Date.parse(session.expiresAt) <= Date.now() + 60_000
+      )
+        session = await publishedSiteSession(signal, options.siteSessionPath);
       const data = await client.list(options.surface, signal);
       if (current !== revision || destroyed) return;
       threads = data;
@@ -242,29 +275,38 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       }
     }
   }
-  async function login() {
-    if (busy) return;
-    busy = true;
+  async function completeLogin(result: Promise<WidgetSession | void>) {
+    busy = "login";
     error = "";
     render();
     try {
-      const next = await signIn(service.origin, options.projectId, signal);
+      const next = await result;
+      if (!next || signal.aborted) return;
       if (draftOwner && draftOwner !== next.user.id) drafts.clear();
       draftOwner = next.user.id;
       session = next;
     } catch (value) {
       failure(value);
     } finally {
-      busy = false;
+      busy = null;
       if (!destroyed) {
         render();
         if (session) await load();
       }
     }
   }
+  async function login() {
+    if (busy || !enabled || signal.aborted) return;
+    if (options.surface === "site")
+      return completeLogin(
+        publishedSiteSession(signal, options.siteSessionPath),
+      );
+    const start = window.top === window ? startRedirectSignIn : signIn;
+    await completeLogin(start(service.origin, options.projectId, signal));
+  }
   async function logout() {
     if (busy || !session) return;
-    busy = true;
+    busy = "logout";
     try {
       const response = await fetch(
         new URL("/api/auth/widget-session", service.origin),
@@ -286,7 +328,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     } catch (value) {
       failure(value);
     } finally {
-      busy = false;
+      busy = null;
       render();
     }
   }
@@ -295,6 +337,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       value.shot = capture(
         anchor,
         selected?.context.pageKey === context().pageKey,
+        Boolean(options.siteSessionPath),
       ).catch(() => null);
   }
   function choose(selection: Selection) {
@@ -310,9 +353,10 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   async function send() {
     if (!selected || busy || !draft().body.trim()) return;
     const selection = selected;
+    const parentCommentId = selection.replyTo?.id;
     const value = draft();
-    const intentKey = currentKey();
-    busy = true;
+    const intentKey = draftKey();
+    busy = "send";
     ++revision;
     error = "";
     loading = false;
@@ -337,7 +381,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         };
       }
       const result = selection.threadId
-        ? await client.reply(selection.threadId, value.prepared, signal)
+        ? await client.reply(
+            selection.threadId,
+            { ...value.prepared, parentCommentId },
+            signal,
+          )
         : await client.create(
             {
               ...value.prepared,
@@ -352,19 +400,38 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       ];
       selected =
         selection.context.pageKey === context().pageKey
-          ? { ...selection, threadId: result.id }
+          ? { ...selection, threadId: result.id, replyTo: undefined }
           : undefined;
       drafts.delete(intentKey);
     } catch (value) {
       failure(value);
     } finally {
-      busy = false;
+      busy = null;
+      render();
+    }
+  }
+  async function setMark(id: string, mark: CommentMark, checked: boolean) {
+    if (busy) return;
+    busy = "mark";
+    loading = false;
+    error = "";
+    ++revision;
+    render();
+    try {
+      const updated = await client.setCommentMark(id, mark, checked, signal);
+      threads = threads.map((thread) =>
+        thread.id === updated.id ? updated : thread,
+      );
+    } catch (value) {
+      failure(value);
+    } finally {
+      busy = null;
       render();
     }
   }
   async function remove(id: string) {
     if (busy) return;
-    busy = true;
+    busy = "remove";
     ++revision;
     try {
       await client.remove(id, signal);
@@ -375,6 +442,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         }))
         .filter((thread) => thread.comments.length);
       confirmation = "";
+      if (selected?.replyTo?.id === id) selected.replyTo = undefined;
       if (
         selected?.threadId &&
         !threads.some((thread) => thread.id === selected?.threadId)
@@ -384,7 +452,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     } catch (value) {
       failure(value);
     } finally {
-      busy = false;
+      busy = null;
       render();
     }
   }
@@ -607,6 +675,9 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       focused instanceof HTMLInputElement
         ? focused.selectionStart
         : null;
+    const previousBody = ui.querySelector<HTMLElement>(".panel > .body");
+    const previousDiscussion = previousBody?.dataset.discussion;
+    const scrollTop = previousBody?.scrollTop ?? 0;
     ui.replaceChildren();
     const toolbar = element("div", "", "toolbar");
     toolbar.setAttribute("role", "toolbar");
@@ -692,6 +763,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       close?.append(icon("close"));
       pane.append(header);
       const body = element("div", "", "body");
+      body.dataset.discussion = currentKey();
       if (!session) {
         const loginBlock = element("div", "", "login");
         loginBlock.append(
@@ -736,8 +808,28 @@ export function initReview(options: ReviewOptions): ReviewWidget {
             (thread) => thread.id === selected?.threadId,
           );
           if (!thread) body.append(element("p", "Новое обсуждение", "muted"));
-          for (const comment of thread?.comments ?? []) {
+          const comments = thread?.comments ?? [];
+          const ids = new Set(comments.map((comment) => comment.id));
+          if (selected.replyTo && !ids.has(selected.replyTo.id))
+            selected.replyTo = undefined;
+          const replies = new Map<string, ReviewComment[]>();
+          for (const comment of comments) {
+            if (comment.parentCommentId && ids.has(comment.parentCommentId)) {
+              const group = replies.get(comment.parentCommentId) ?? [];
+              group.push(comment);
+              replies.set(comment.parentCommentId, group);
+            }
+          }
+          for (const comment of comments) {
+            if (comment.parentCommentId && ids.has(comment.parentCommentId))
+              continue;
+            body.append(renderComment(comment));
+            for (const reply of replies.get(comment.id) ?? [])
+              body.append(renderComment(reply));
+          }
+          function renderComment(comment: ReviewComment) {
             const article = element("article", "", "message");
+            if (comment.parentCommentId) article.classList.add("message-reply");
             const heading = element("header");
             heading.append(
               element("strong", comment.author.name),
@@ -760,6 +852,43 @@ export function initReview(options: ReviewOptions): ReviewWidget {
                   "muted",
                 ),
               );
+            const actions = element("div", "", "comment-actions");
+            for (const [mark, label] of [
+              ["fixed", "Исправлено"],
+              ["confirmed", "Подтверждено"],
+            ] as const) {
+              const fixed =
+                comment.status === "fixed" || comment.status === "confirmed";
+              const pressed =
+                mark === "fixed" ? fixed : comment.status === "confirmed";
+              const button = action(
+                label,
+                () => void setMark(comment.id, mark, !pressed),
+                "comment-mark",
+              );
+              const glyph = element("span", pressed ? "✓" : "☐", "mark-icon");
+              glyph.setAttribute("aria-hidden", "true");
+              button.prepend(glyph);
+              button.dataset.focus = `mark-${comment.id}-${mark}`;
+              button.setAttribute("aria-pressed", String(pressed));
+              button.disabled = mark === "confirmed" && !fixed;
+              actions.append(button);
+            }
+            if (!comment.parentCommentId) {
+              actions.append(
+                action(
+                  "Ответить",
+                  () => {
+                    if (!selected || busy) return;
+                    selected.replyTo = comment;
+                    render();
+                    shadow.querySelector("textarea")?.focus();
+                  },
+                  "link",
+                ),
+              );
+            }
+            article.append(actions);
             const footer = element("footer");
             footer.append(
               element(
@@ -791,7 +920,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
                 );
             }
             article.append(footer);
-            body.append(article);
+            return article;
           }
         } else {
           const input = element("input");
@@ -860,7 +989,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         const form = element("form", "", "composer");
         const label = element(
           "label",
-          selected.threadId ? "Ответить" : "Комментарий",
+          selected.replyTo
+            ? `Ответ на комментарий · ${selected.replyTo.author.name}`
+            : selected.threadId
+              ? "Ответить"
+              : "Комментарий",
         );
         const input = element("textarea");
         input.maxLength = 4000;
@@ -868,7 +1001,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         input.dataset.focus = "composer";
         input.id = "review-composer";
         input.required = true;
-        input.disabled = busy;
+        input.disabled = busy !== null;
         label.htmlFor = input.id;
         input.oninput = () => {
           const value = draft();
@@ -881,40 +1014,69 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         };
         const button = element(
           "button",
-          busy ? "Отправка…" : "Отправить",
+          busy === "send" ? "Отправка…" : "Отправить",
           "primary",
         );
         button.type = "submit";
-        button.disabled = busy;
         form.onsubmit = (event) => {
           event.preventDefault();
           if (!busy) void send();
         };
-        form.append(
-          label,
-          input,
-          ...(options.screenshots === false
-            ? []
-            : [element("span", "Снимок страницы будет прикреплён.", "muted")]),
-          button,
-        );
+        const buttons = element("div", "", "composer-actions");
+        form.append(label);
+        if (selected.replyTo) {
+          form.append(element("p", selected.replyTo.body, "reply-quote"));
+          buttons.append(
+            action(
+              "Отменить ответ",
+              () => {
+                if (!selected) return;
+                selected.replyTo = undefined;
+                render();
+                shadow.querySelector("textarea")?.focus();
+              },
+              "link",
+            ),
+          );
+        }
+        form.append(input);
+        if (options.screenshots !== false)
+          form.append(
+            element("span", "Снимок страницы будет прикреплён.", "muted"),
+          );
+        buttons.append(button);
+        form.append(buttons);
         pane.append(form);
       }
-      for (const button of pane.querySelectorAll("button"))
-        if (busy) button.disabled = true;
+      if (busy) {
+        for (const button of pane.querySelectorAll("button")) {
+          if (busy === "mark" && button.classList.contains("comment-mark"))
+            button.setAttribute("aria-disabled", "true");
+          else button.disabled = true;
+        }
+      }
       ui.append(pane);
+      if (body.dataset.discussion === previousDiscussion)
+        body.scrollTop = scrollTop;
     }
     if (focusName) {
-      const next = shadow.querySelector(`[data-focus="${focusName}"]`);
+      const next = shadow.querySelector(
+        `[data-focus="${CSS.escape(focusName)}"]`,
+      );
       if (
-        next instanceof HTMLInputElement ||
-        next instanceof HTMLTextAreaElement
+        next instanceof HTMLButtonElement &&
+        next.classList.contains("comment-mark") &&
+        !next.disabled
       ) {
-        if (!next.disabled) {
-          next.focus({ preventScroll: true });
-          if (selectionStart !== null)
-            next.setSelectionRange(selectionStart, selectionStart);
-        }
+        next.focus({ preventScroll: true });
+      } else if (
+        (next instanceof HTMLInputElement ||
+          next instanceof HTMLTextAreaElement) &&
+        !next.disabled
+      ) {
+        next.focus({ preventScroll: true });
+        if (selectionStart !== null)
+          next.setSelectionRange(selectionStart, selectionStart);
       }
     }
     positionToolbar();
@@ -1073,6 +1235,23 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   const timer = setInterval(refresh, 30000);
   window.addEventListener("focus", refresh);
   render();
+  if (options.surface === "site") {
+    queueMicrotask(() => void login());
+  } else if (window.top === window) {
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      const result = resumeRedirectSignIn(
+        service.origin,
+        options.projectId,
+        signal,
+      );
+      if (!result) return;
+      pageKey = context().pageKey;
+      active = true;
+      panel = true;
+      void completeLogin(result);
+    });
+  }
   return {
     open() {
       if (!enabled || destroyed) return;

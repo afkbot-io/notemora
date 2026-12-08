@@ -235,6 +235,51 @@ textarea {
   padding: 14px 0;
   border-bottom: 1px solid #e5eaf2;
 }
+.message-reply {
+  margin-inline-start: 16px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid #e5eaf2;
+}
+.comment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.comment-actions button {
+  padding-inline: 8px;
+  font-size: 12px;
+}
+.comment-mark {
+  gap: 5px;
+}
+.mark-icon {
+  inline-size: 1em;
+  text-align: center;
+  flex: none;
+}
+.comment-mark[aria-pressed="true"] {
+  background: #e8f5ef;
+  border-color: #9ecfbf;
+  color: #12624f;
+}
+.comment-mark:disabled {
+  color: #64738b;
+  background: #f5f7fb;
+  opacity: 1;
+}
+.comment-mark[aria-disabled="true"]:not(:disabled) {
+  cursor: wait;
+}
+.reply-quote {
+  margin: 0;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid #dce4f0;
+  color: #64738b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .message > header {
   display: flex;
   justify-content: space-between;
@@ -276,14 +321,19 @@ textarea {
   padding: 16px;
   border-top: 1px solid #e5eaf2;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
 }
-.composer button {
-  justify-self: end;
+.composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: flex-end;
 }
 .composer label {
   font-size: 12px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .geometry {
   position: fixed;

@@ -11,7 +11,7 @@ from pydantic.alias_generators import to_camel
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
-Scope = Literal["comments:read", "comments:write", "screenshots:read"]
+Scope = Literal["comments:read", "comments:write", "screenshots:read", "sites:publish"]
 
 
 def clean_origin(value: str) -> str:
@@ -114,7 +114,7 @@ class Viewport(Wire):
 
 
 class Context(Wire):
-    surface: Literal["app", "storybook"]
+    surface: Literal["app", "storybook", "site"]
     page_key: str = Field(min_length=1, max_length=300)
     page_title: str = Field(min_length=1, max_length=300)
     build: str = Field(default="", max_length=100)
@@ -132,16 +132,25 @@ class Anchor(Wire):
     y: float = Field(ge=0, le=1, allow_inf_nan=False)
 
 
-class Reply(Wire):
+class Message(Wire):
     request_id: UUID
     body: Body
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=2)
     capture_state: Literal["captured", "failed", "none"] = "none"
 
 
-class CreateThread(Reply):
+class Reply(Message):
+    parent_comment_id: UUID | None = None
+
+
+class CreateThread(Message):
     context: Context
     anchor: Anchor
+
+
+class CommentStatusUpdate(Wire):
+    mark: Literal["fixed", "confirmed"]
+    checked: bool = Field(strict=True)
 
 
 class UserState(Wire):

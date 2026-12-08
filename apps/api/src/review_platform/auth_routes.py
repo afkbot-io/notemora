@@ -48,7 +48,7 @@ def session_response(request: Request, response: Response, db: Session, user: Us
     credential, raw = new_session(db, user)
     db.commit()
     response.set_cookie(
-        request.app.state.settings.cookie_name,
+        request.app.state.settings.session_cookie_name,
         raw,
         max_age=14 * 86400,
         httponly=True,
@@ -129,7 +129,12 @@ def logout(
         .values(revoked=True)
     )
     db.commit()
-    response.delete_cookie(request.app.state.settings.cookie_name, path="/")
+    response.delete_cookie(
+        request.app.state.settings.session_cookie_name,
+        path="/",
+        secure=request.app.state.settings.cookie_secure,
+        httponly=True,
+    )
 
 
 @router.get("/auth/sessions")
@@ -169,7 +174,10 @@ def revoke_session(
 
 @router.post("/auth/authorize")
 def authorize(
-    body: Authorize, principal: Principal = Depends(cabinet), db: Session = Depends(db_session)
+    body: Authorize,
+    request: Request,
+    principal: Principal = Depends(cabinet),
+    db: Session = Depends(db_session),
 ):
     """Выдаёт двухминутный код только участнику и зарегистрированному origin проекта."""
     project_id = str(body.project_id)

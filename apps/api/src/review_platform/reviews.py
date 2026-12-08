@@ -5,13 +5,23 @@ from datetime import timedelta
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException
-from sqlalchemy import delete, exists, or_, select
+from sqlalchemy import delete, exists, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .auth import TTL, Principal, digest
-from .models import Attachment, Comment, Operation, ProjectOrigin, Thread, User, identifier
+from .models import (
+    Attachment,
+    Comment,
+    Operation,
+    ProjectOrigin,
+    PublishedSite,
+    Thread,
+    User,
+    identifier,
+)
 from .schemas import CreateThread, Reply
+from .sites import purge_sites
 from .storage import Storage
 from .time import utcnow
 
@@ -60,6 +70,8 @@ def threads_json(db: Session, threads: list[Thread], principal: Principal, role:
             {
                 "id": row.id,
                 "body": row.body,
+                "parentCommentId": row.parent_comment_id,
+                "status": row.status,
                 "author": {"id": row.user_id, "name": name},
                 "createdAt": row.created_at,
                 "expiresAt": row.expires_at,
@@ -85,26 +97,53 @@ def thread_json(db: Session, thread: Thread, principal: Principal, role: str) ->
     return threads_json(db, [thread], principal, role)[0]
 
 
-def safe_context(db: Session, project_id: str, context: dict) -> dict:
+def visible_thread(principal: Principal):
+    """Встроенный виджет видит только своё окружение внутри проекта."""
+    if principal.credential.site_id is not None:
+        return Thread.context["siteId"].as_string() == principal.credential.site_id
+    if principal.credential.kind == "widget":
+        return Thread.surface != "site"
+    return true()
+
+
+def safe_context(db: Session, project_id: str, context: dict, principal: Principal) -> dict:
     """Разрешает только origin проекта; query и fragment исключаются из снимка страницы."""
     value = context.get("url", "")
+    site_id = principal.credential.site_id
+    if site_id:
+        context = {**context, "siteId": site_id}
     if value:
         parts = urlsplit(value)
         origin = f"{parts.scheme}://{parts.netloc}"
-        if parts.username or parts.password or db.get(ProjectOrigin, (project_id, origin)) is None:
+        allowed = (
+            origin == principal.credential.origin
+            if site_id
+            else db.get(ProjectOrigin, (project_id, origin)) is not None
+        )
+        if parts.username or parts.password or not allowed:
             raise HTTPException(422, "Адрес страницы не относится к проекту")
         context = {**context, "url": urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))}
     return context
 
 
 def add_message(
-    db: Session, project_id: str, principal: Principal, payload: Reply, thread_id: str | None = None
+    db: Session,
+    project_id: str,
+    principal: Principal,
+    payload: CreateThread | Reply,
+    thread_id: str | None = None,
 ) -> Thread:
     """Сохраняет сообщение один раз. Повтор удалённого/истёкшего сообщения даёт 409."""
     data = payload.model_dump(mode="json", by_alias=True)
-    fingerprint = digest(
-        json.dumps({"thread": thread_id, "payload": data}, sort_keys=True, ensure_ascii=False)
-    )
+    site_id = principal.credential.site_id
+    parent_id = data.get("parentCommentId")
+    if parent_id is None:
+        # Старые запросы без родителя должны сохранить тот же отпечаток.
+        data.pop("parentCommentId", None)
+    intent = {"thread": thread_id, "payload": data}
+    if site_id:
+        intent["site"] = site_id
+    fingerprint = digest(json.dumps(intent, sort_keys=True, ensure_ascii=False))
     operation_id = identifier()
     inserted = db.scalar(
         insert(Operation)
@@ -134,29 +173,59 @@ def add_message(
         comment = db.get(Comment, operation.comment_id) if operation.comment_id else None
         if comment is None or comment.expires_at <= utcnow():
             raise HTTPException(409, "Ранее отправленное сообщение удалено или истекло")
-        return db.get(Thread, comment.thread_id)
+        thread = db.scalar(
+            select(Thread).where(Thread.id == comment.thread_id, visible_thread(principal))
+        )
+        if thread is None:
+            raise HTTPException(404, "Обсуждение недоступно")
+        return thread
     operation = db.get(Operation, operation_id)
     if thread_id:
         thread = db.scalar(
             select(Thread)
-            .where(Thread.id == thread_id, Thread.project_id == project_id)
+            .where(
+                Thread.id == thread_id, Thread.project_id == project_id, visible_thread(principal)
+            )
             .with_for_update()
         )
         if thread is None or not db.scalar(
             select(exists().where(Comment.thread_id == thread.id, Comment.expires_at > utcnow()))
         ):
             raise HTTPException(404, "Обсуждение недоступно")
+        if parent_id is not None:
+            parent = db.scalar(
+                select(Comment)
+                .where(
+                    Comment.id == parent_id,
+                    Comment.thread_id == thread.id,
+                    Comment.expires_at > utcnow(),
+                )
+                .with_for_update()
+            )
+            if parent is None:
+                raise HTTPException(404, "Комментарий для ответа недоступен")
+            if parent.parent_comment_id is not None:
+                raise HTTPException(422, "Ответить можно на комментарий верхнего уровня")
     else:
         if not isinstance(payload, CreateThread):
             raise HTTPException(422, "Нужен контекст блока")
-        context = safe_context(db, project_id, data["context"])
+        context = safe_context(db, project_id, data["context"], principal)
+        if (context["surface"] == "site") != bool(site_id):
+            raise HTTPException(422, "Контекст сайта должен быть создан его виджетом")
+        if site_id:
+            site = db.get(PublishedSite, site_id)
+            context.update(
+                siteName=site.name,
+                build=f"v{site.version}",
+                url=context["url"] or principal.credential.origin + "/",
+            )
         anchor = data["anchor"]
         values = dict(
             id=identifier(),
             project_id=project_id,
             surface=context["surface"],
             page_key=context["pageKey"],
-            anchor_digest=digest(anchor["key"]),
+            anchor_digest=digest(f"{site_id}\0{anchor['key']}" if site_id else anchor["key"]),
             context=context,
             anchor=anchor,
         )
@@ -182,6 +251,11 @@ def add_message(
             or row.project_id != project_id
             or row.user_id != principal.user.id
             or row.state != "uploaded"
+            or (site_id is not None and row.context.get("siteId") != site_id)
+            or (
+                row.context.get("siteId") is not None
+                and row.context.get("siteId") != thread.context.get("siteId")
+            )
             or row.created_at < utcnow() - timedelta(hours=1)
         ):
             raise HTTPException(422, "Снимок недоступен или уже прикреплён")
@@ -192,6 +266,7 @@ def add_message(
         thread_id=thread.id,
         user_id=principal.user.id,
         body=payload.body,
+        parent_comment_id=parent_id,
         capture_state=payload.capture_state,
         expires_at=utcnow() + TTL,
     )
@@ -249,4 +324,5 @@ def purge_expired(db: Session, storage: Storage) -> dict[str, int]:
         )
     db.execute(delete(Operation).where(Operation.expires_at <= now))
     db.commit()
+    purge_sites(db)
     return {"attachments": count, "comments": deleted}

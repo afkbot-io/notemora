@@ -1,20 +1,20 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 
-const origin = "http://127.0.0.1:5999";
-const service = "https://review.example.test";
+export const origin = "http://127.0.0.1:5999";
+export const service = "https://review.example.test";
 
-/** Подключает настоящий собранный SDK к странице и синтетическому API без внешней сети. */
-export async function openWidget(
-  page,
+async function mockService(
   context,
-  { existing = false, belowFold = false } = {},
+  { existing = false, cabinet = false, dashboard = false, twoComments = false },
 ) {
   const headers = {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Headers": "authorization,content-type",
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
   };
   const thread = {
     id: "thread-delivery",
@@ -46,18 +46,104 @@ export async function openWidget(
       },
     ],
   };
+  if (twoComments)
+    thread.comments.push({
+      ...thread.comments[0],
+      id: "comment-followup",
+      body: "Проверить подпись кнопки",
+    });
+  const account = {
+    csrfToken: "synthetic-csrf",
+    user: {
+      id: "designer",
+      name: "Дизайнер",
+      email: "designer@example.test",
+      active: true,
+      owner: false,
+      state: "active",
+    },
+  };
+  let challenge;
   await context.route(`${service}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (request.method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
     if (url.pathname === "/authorize") {
+      challenge = url.searchParams.get("challenge");
+      expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    }
+    if (cabinet || dashboard) {
+      if (url.pathname === "/authorize") {
+        expect(await request.headerValue("referer")).toBeNull();
+      }
+      if (
+        url.pathname === "/authorize" ||
+        url.pathname === "/" ||
+        url.pathname.startsWith("/assets/")
+      ) {
+        const file = url.pathname.startsWith("/assets/")
+          ? url.pathname.slice(1)
+          : "index.html";
+        return route.fulfill({
+          path: fileURLToPath(
+            new URL(`../../apps/web/dist/${file}`, import.meta.url),
+          ),
+        });
+      }
+      if (url.pathname === "/api/auth/me")
+        return route.fulfill(dashboard ? { json: account } : { status: 401 });
+      if (url.pathname === "/api/auth/login")
+        return route.fulfill({ json: account });
+      if (url.pathname === "/api/projects")
+        return route.fulfill({
+          json: dashboard
+            ? [
+                {
+                  id: "synthetic-ui",
+                  name: "Доставка",
+                  role: "member",
+                  origins: [origin],
+                },
+              ]
+            : [],
+        });
+      if (url.pathname === "/api/auth/authorize") {
+        expect(request.postDataJSON()).toMatchObject({
+          projectId: "synthetic-ui",
+          origin,
+          challenge,
+        });
+        return route.fulfill({ json: { code: "synthetic-code" } });
+      }
+    }
+    if (url.pathname === "/authorize") {
       return route.fulfill({
         contentType: "text/html",
-        body: `<script>opener.postMessage({type:'review:authorization',state:${JSON.stringify(url.searchParams.get("state"))},code:'synthetic-code'},${JSON.stringify(origin)})</script>`,
+        body: `<script>
+          const state = ${JSON.stringify(url.searchParams.get("state"))};
+          const returnTo = new URLSearchParams(location.hash.slice(1)).get('returnTo');
+          if (returnTo) {
+            const url = new URL(returnTo);
+            url.searchParams.append('__notemora_auth', state + '.synthetic-code');
+            location.replace(url.href);
+          } else {
+            opener.postMessage({type:'review:authorization',state,code:'synthetic-code'},${JSON.stringify(origin)});
+          }
+        </script>`,
       });
     }
-    if (url.pathname === "/api/auth/exchange")
+    if (url.pathname === "/api/auth/exchange") {
+      const body = request.postDataJSON();
+      expect(body).toMatchObject({
+        code: "synthetic-code",
+        projectId: "synthetic-ui",
+        origin,
+      });
+      expect(
+        createHash("sha256").update(body.verifier).digest("base64url"),
+      ).toBe(challenge);
+      expect(await request.headerValue("cookie")).toBeNull();
       return route.fulfill({
         headers,
         json: {
@@ -66,22 +152,82 @@ export async function openWidget(
           user: { id: "designer", name: "Дизайнер" },
         },
       });
-    expect(request.headers().authorization).toBe(
-      "Bearer synthetic-widget-token",
-    );
-    expect(request.headers().cookie).toBeUndefined();
+    }
+    if (dashboard) {
+      expect(request.headers()["x-csrf-token"]).toBe(account.csrfToken);
+    } else {
+      expect(request.headers().authorization).toBe(
+        "Bearer synthetic-widget-token",
+      );
+      expect(request.headers().cookie).toBeUndefined();
+    }
     if (request.method() === "GET" && url.pathname.endsWith("/threads")) {
       return route.fulfill({
         headers,
         json: { threads: existing ? [thread] : [], nextCursor: null },
       });
     }
+    const status = /\/comments\/([^/]+)\/status$/.exec(url.pathname);
+    if (request.method() === "PUT" && status) {
+      const comment = thread.comments.find(({ id }) => id === status[1]);
+      const { mark, checked } = request.postDataJSON();
+      comment.status = checked ? mark : mark === "fixed" ? "open" : "fixed";
+      return route.fulfill({ headers, json: thread });
+    }
+    if (
+      request.method() === "POST" &&
+      url.pathname.endsWith(`/threads/${thread.id}/comments`)
+    ) {
+      const { body, parentCommentId } = request.postDataJSON();
+      expect(parentCommentId).toBe(thread.comments[0].id);
+      thread.comments.push({
+        ...thread.comments[0],
+        id: "comment-answer",
+        body,
+        parentCommentId,
+        status: "open",
+      });
+      return route.fulfill({ status: 201, headers, json: thread });
+    }
     throw new Error(
       `Unexpected fixture request: ${request.method()} ${url.pathname}`,
     );
   });
+}
+
+export async function openCabinet(page, context) {
+  await mockService(context, {
+    dashboard: true,
+    existing: true,
+    twoComments: true,
+  });
+  await page.goto(service);
+  return page.getByRole("region", { name: "Переписка" });
+}
+
+/** Подключает настоящий собранный SDK к странице и синтетическому API без внешней сети. */
+export async function openWidget(
+  page,
+  context,
+  {
+    existing = false,
+    belowFold = false,
+    signIn = true,
+    cabinet = false,
+    embedded = false,
+    pageUrl = origin,
+    twoComments = false,
+  } = {},
+) {
+  await mockService(context, { existing, cabinet, twoComments });
   await context.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === "/frame-host") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: '<iframe src="/" style="width:100%;height:800px"></iframe>',
+      });
+    }
     if (url.pathname.startsWith("/sdk/")) {
       return route.fulfill({
         contentType: "text/javascript",
@@ -95,29 +241,38 @@ export async function openWidget(
     }
     return route.fulfill({
       contentType: "text/html",
+      headers: cabinet
+        ? {
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Referrer-Policy": "unsafe-url",
+          }
+        : {},
       body: `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SDK fixture</title>
       <style>body{margin:0;background:#f5f7fb;font:16px/1.5 system-ui;color:#182438;min-height:2200px}main{margin:96px 24px;width:min(340px,calc(100vw - 48px))}article{padding:24px;background:white;border:1px solid #dce3ef;border-radius:14px;margin:24px 0}h1{font-size:24px}button{padding:12px;border:1px solid #bcc9de;border-radius:10px;background:white;font:inherit;cursor:pointer}#delivery{margin-top:${belowFold ? 1400 : 24}px}#confirm{margin-top:48px}input{display:block;padding:12px;margin-top:32px;width:100%;box-sizing:border-box}</style>
       <main><h1>Оформление заказа</h1><article id="delivery" data-review-id="delivery" data-review-label="Способ получения"><h2>Доставка</h2><button id="nested">Изменить адрес</button></article><button id="confirm" data-review-id="confirm" data-review-label="Подтвердить заказ">Подтвердить заказ</button><input aria-label="Поле страницы"></main>
       <script type="module">import{initReview}from'/sdk/review.js';window.pageKey='checkout-fixture';window.review=initReview({serviceUrl:${JSON.stringify(service)},projectId:'synthetic-ui',surface:'app',build:'fixture',screenshots:false,page:()=>({key:window.pageKey,title:'Оформление заказа'})});document.querySelector('#confirm').addEventListener('click',()=>{document.body.dataset.activated='true'});</script></html>`,
     });
   });
-  await page.goto(origin);
-  const widget = page.locator("[data-review-widget]");
+  await page.goto(embedded ? `${origin}/frame-host` : pageUrl);
+  const scope = embedded ? page.frameLocator("iframe") : page;
+  const widget = scope.locator("[data-review-widget]");
   await widget
     .getByRole("button", { name: "Комментарии", exact: true })
     .click();
   const panel = widget.getByRole("dialog", {
     name: "Комментарии к интерфейсу",
   });
-  await panel.getByRole("button", { name: "Войти", exact: true }).click();
-  await expect(
-    panel.getByRole("button", { name: "Выйти", exact: true }),
-  ).toBeVisible();
+  if (signIn) {
+    await panel.getByRole("button", { name: "Войти", exact: true }).click();
+    await expect(
+      panel.getByRole("button", { name: "Выйти", exact: true }),
+    ).toBeVisible();
+  }
   return {
     widget,
     panel,
-    target: page.locator("#delivery"),
-    confirm: page.locator("#confirm"),
+    target: scope.locator("#delivery"),
+    confirm: scope.locator("#confirm"),
   };
 }
 

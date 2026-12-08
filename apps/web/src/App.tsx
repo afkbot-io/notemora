@@ -15,13 +15,20 @@ import { Projects } from "./Projects";
 import { People } from "./People";
 import { Tokens } from "./Access";
 import { Discussions } from "./Discussions";
-type Tab = "threads" | "projects" | "people" | "tokens";
+import { Sites } from "./Sites";
+import { SiteViewer } from "./SiteViewer";
+import type { Site } from "./api";
+type Tab = "threads" | "sites" | "projects" | "people" | "tokens";
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<Tab>("threads");
+  const [tab, setTab] = useState<Tab>(() =>
+    ["/sites", "/sites/"].includes(location.pathname) ? "sites" : "threads",
+  );
+  const [siteProject, setSiteProject] = useState("");
+  const [discussionSite, setDiscussionSite] = useState<Site>();
   const [projects, setProjects] = useState<Project[]>([]);
   const loadProjects = useCallback(async () => {
     setProjects(await request("/projects", z.array(projectSchema)));
@@ -46,7 +53,8 @@ export function App() {
     return () => controller.abort();
   }, []);
   useEffect(() => {
-    if (me) void loadProjects().catch((error) => setError(message(error)));
+    if (me && ["/", "/sites", "/sites/"].includes(location.pathname))
+      void loadProjects().catch((error) => setError(message(error)));
   }, [me, loadProjects]);
   if (loading)
     return (
@@ -67,8 +75,17 @@ export function App() {
     );
   if (location.pathname === "/authorize")
     return <AuthorizeWidget me={me} signedOut={() => setMe(null)} />;
+  const hosted = /^\/sites\/([0-9a-f-]{36})(\/.*)?$/i.exec(location.pathname);
+  if (hosted?.[1])
+    return (
+      <SiteViewer
+        siteId={hosted[1]}
+        target={(hosted[2] ?? "/") + location.search + location.hash}
+      />
+    );
   const labels: Record<Tab, string> = {
     threads: "Обсуждения",
+    sites: "Сайты",
     projects: "Проекты",
     people: "Участники",
     tokens: "Токены",
@@ -78,10 +95,14 @@ export function App() {
       await request("/auth/logout", z.undefined(), { method: "POST" });
       setMe(null);
       setProjects([]);
+      setDiscussionSite(undefined);
+      setSiteProject("");
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setMe(null);
         setProjects([]);
+        setDiscussionSite(undefined);
+        setSiteProject("");
         setCsrf("");
       } else setError(message(error));
     }
@@ -96,6 +117,7 @@ export function App() {
           {(
             [
               "threads",
+              "sites",
               "projects",
               ...(me.user.owner ? ["people"] : []),
               "tokens",
@@ -127,13 +149,26 @@ export function App() {
           <div>
             <h1>{labels[tab]}</h1>
           </div>
-          <span className="retention">Хранение: 7 дней</span>
+          {tab === "threads" && (
+            <span className="retention">Комментарии хранятся 7 дней</span>
+          )}
         </header>
         {error && <Notice>{error}</Notice>}
         {tab === "threads" && (
           <Discussions
             projects={projects}
+            initialSite={discussionSite}
             openProjects={() => setTab("projects")}
+          />
+        )}
+        {tab === "sites" && (
+          <Sites
+            projects={projects}
+            initialProject={siteProject}
+            discuss={(site) => {
+              setDiscussionSite(site);
+              setTab("threads");
+            }}
           />
         )}
         {tab === "projects" && (
@@ -142,6 +177,10 @@ export function App() {
             userId={me.user.id}
             owner={me.user.owner}
             reload={loadProjects}
+            openSites={(projectId) => {
+              setSiteProject(projectId);
+              setTab("sites");
+            }}
           />
         )}
         {tab === "people" && me.user.owner && <People />}

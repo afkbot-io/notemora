@@ -1,0 +1,67 @@
+import { expect, test } from "@playwright/test";
+import { openCabinet, openWidget } from "./widget-fixture.mjs";
+
+for (const surface of ["виджет", "кабинет"]) {
+  test(`общие отметки и прямой ответ: ${surface}`, async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const panel =
+      surface === "виджет"
+        ? (
+            await openWidget(page, context, {
+              existing: true,
+              twoComments: true,
+            })
+          ).panel
+        : await openCabinet(page, context);
+    if (surface === "виджет") await panel.locator(".row").click();
+
+    const first = panel
+      .getByRole("article")
+      .filter({ hasText: "Проверить отступы" });
+    const fixed = first.getByRole("button", { name: "Исправлено" });
+    const confirmed = first.getByRole("button", { name: "Подтверждено" });
+    await expect(confirmed).toBeDisabled();
+    await fixed.focus();
+    await page.keyboard.press("Enter");
+    await expect(fixed).toHaveAttribute("aria-pressed", "true");
+    await expect(fixed).toBeFocused();
+    if (browserName === "webkit") await confirmed.focus();
+    else await page.keyboard.press("Tab");
+    await expect(confirmed).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(confirmed).toHaveAttribute("aria-pressed", "true");
+    await expect(confirmed).toBeFocused();
+    await fixed.click();
+    await expect(fixed).toHaveAttribute("aria-pressed", "false");
+    await expect(confirmed).toHaveAttribute("aria-pressed", "false");
+
+    const unsent = "Черновик обсуждения";
+    const general = panel.getByRole("textbox", {
+      name: surface === "виджет" ? "Ответить" : "Ответить в обсуждении",
+      exact: true,
+    });
+    await general.fill(unsent);
+    await first.getByRole("button", { name: "Ответить", exact: true }).click();
+    const input = panel.getByRole("textbox", { name: /Ответ на комментарий/ });
+    await expect(input).toHaveValue("");
+    await input.fill("Проверил, теперь одинаково");
+    await panel
+      .getByRole("button", {
+        name: surface === "виджет" ? "Отправить" : "Отправить ответ",
+        exact: true,
+      })
+      .click();
+
+    const articles = panel.getByRole("article");
+    await expect(articles).toHaveCount(3);
+    await expect(articles.nth(1)).toContainText("Проверил, теперь одинаково");
+    await expect(
+      articles.nth(1).getByRole("button", { name: "Ответить", exact: true }),
+    ).toHaveCount(0);
+    await expect(articles.nth(2)).toContainText("Проверить подпись кнопки");
+    await expect(general).toHaveValue(unsent);
+  });
+}

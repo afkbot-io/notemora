@@ -1,0 +1,284 @@
+"""Публикация, доступ по проекту и изоляция браузерного просмотра без поддоменов."""
+
+import io
+from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from review_platform.models import PublishedSite, PublishedSiteFile
+from review_platform.site_documents import VIEW_PARAM, content_path
+from review_platform.sites import purge_sites
+from review_platform.time import utcnow
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .conftest import new_comment
+
+ORIGIN = "https://testserver"
+ACCEPT = {"Accept": "text/html"}
+PASSWORD = "Synthetic-user-password-42"
+
+
+@pytest.fixture
+def sandbox_api(api):
+    client, app = api
+    app.state.settings.web_origin = ORIGIN
+    client.base_url = ORIGIN
+    client.headers["Origin"] = ORIGIN
+    return client, app
+
+
+def archive(**files: str) -> bytes:
+    output = io.BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as zipped:
+        for path, body in files.items():
+            zipped.writestr(path, body)
+    return output.getvalue()
+
+
+def publish(client, project, content=None, site_id=None, **options):
+    url = f"/api/v1/projects/{project['id']}/sites"
+    return client.request(
+        "PUT" if site_id else "POST",
+        f"{url}/{site_id}" if site_id else url,
+        data={"name": "Прототип корзины", **options},
+        files={
+            "file": (
+                "site.zip",
+                content
+                if content is not None
+                else archive(
+                    **{
+                        "index.html": '<!doctype html><body>Бета<script type="module" src="/assets/app.js"></script></body>',
+                        "assets/app.js": "void 0;",
+                    }
+                ),
+                "application/zip",
+            )
+        },
+    )
+
+
+def new_user(client, app, email):
+    invitation = client.post("/api/users", json={"email": email, "name": email})
+    assert invitation.status_code == 201
+    browser = TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+    activation = browser.post(
+        "/api/auth/activate",
+        json={"token": invitation.json()["activationToken"], "password": PASSWORD},
+    )
+    assert activation.status_code == 200
+    browser.headers["X-CSRF-Token"] = activation.json()["csrfToken"]
+    return browser, activation.json()["user"]["id"]
+
+
+def open_site(browser, site, target="/"):
+    view = browser.post("/api/site-access/sandbox", json={"siteId": site["id"], "target": target})
+    assert view.status_code == 200, view.text
+    frame = view.json()["url"]
+    uri = urlsplit(frame)
+    assert uri.netloc == "testserver"
+    assert uri.path == urlsplit(target).path
+    assets = content_path(parse_qs(uri.query)[VIEW_PARAM][0])
+    return frame, assets, view
+
+
+def widget(browser, assets):
+    grant = browser.post(assets + "__notemora/widget", headers={"Origin": "null"})
+    assert grant.status_code == 200, grant.text
+    return {"Origin": "null", "Authorization": "Bearer " + grant.json()["accessToken"]}
+
+
+def test_sandbox_publishes_without_wildcard_and_keeps_cabinet_private(sandbox_api, project):
+    browser, app = sandbox_api
+    response = publish(browser, project, spa="true")
+    assert response.status_code == 201, response.text
+    site = response.json()
+    assert site["url"] == f"{ORIGIN}/sites/{site['id']}/"
+    frame, assets, opened = open_site(browser, site, "/checkout?preview=1#/payment")
+    cookie = opened.headers["set-cookie"]
+    assert cookie.startswith("__Host-notemora_view_")
+    assert all(value in cookie for value in ("HttpOnly", "Secure", "SameSite=none", "Path=/"))
+    assert "Domain=" not in cookie
+    page = browser.get(frame, headers=ACCEPT)
+    assert page.status_code == 200, page.text
+    assert f"{assets}__notemora/widget.js" in page.text
+    assert f"{assets}assets/app.js" in page.text
+    csp = page.headers["content-security-policy"]
+    assert "sandbox allow-scripts" in csp
+    assert "allow-same-origin" not in csp and "allow-top-navigation" not in csp
+    assert "x-frame-options" not in page.headers
+    assert page.headers["cache-control"] == "private, no-store"
+    asset = browser.get(assets + "assets/app.js", headers={"Origin": "null"})
+    assert asset.text == "void 0;"
+    assert asset.headers["access-control-allow-origin"] == "null"
+    assert asset.headers["access-control-allow-credentials"] == "true"
+    assert browser.get(assets + "assets/missing.js").status_code == 404
+    assert browser.get(frame.replace("https:", "http:")).status_code == 401
+    assert browser.get("/api/auth/me", headers={"Origin": "null"}).status_code == 403
+    with TestClient(app, base_url=ORIGIN) as outsider:
+        assert outsider.get(frame, headers=ACCEPT).status_code == 401
+        assert outsider.get(assets + "assets/app.js").status_code == 401
+        assert outsider.get(assets + "__notemora/runtime.js").status_code == 401
+    denied = browser.post(assets + "__notemora/widget", headers={"Origin": ORIGIN})
+    assert denied.status_code == 403
+    rights = widget(browser, assets)
+    assert browser.get("/api/projects", headers=rights).status_code == 403
+    assert browser.get(f"/api/v1/projects/{project['id']}/threads", headers=rights).is_success
+    assert browser.get(f"/api/v1/projects/{project['id']}/sites", headers=rights).status_code == 403
+    preflight = browser.options(
+        f"/api/v1/projects/{project['id']}/threads", headers={"Origin": "null"}
+    )
+    assert preflight.headers["access-control-allow-origin"] == "null"
+    assert "access-control-allow-credentials" not in preflight.headers
+    assert browser.options("/api/projects", headers={"Origin": "null"}).status_code == 403
+
+
+def test_replace_and_expiration_are_atomic(sandbox_api, project):
+    client, app = sandbox_api
+    created = publish(client, project).json()
+    updated = publish(
+        client, project, archive(**{"index.html": "<body>Вторая версия</body>"}), created["id"]
+    )
+    assert updated.status_code == 200 and updated.json()["version"] == 2
+    assert updated.json()["url"] == created["url"]
+    invalid = publish(
+        client, project, archive(**{"index.html": "x", "../private.txt": "y"}), created["id"]
+    )
+    assert invalid.status_code == 422
+    site_path = f"/api/v1/projects/{project['id']}/sites"
+    assert [row["version"] for row in client.get(site_path).json()] == [2]
+    frame, assets, _ = open_site(client, created)
+    assert "Вторая версия" in client.get(frame).text
+    with Session(app.state.engine) as db:
+        db.get(PublishedSite, created["id"]).expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+    assert client.get(frame).status_code == 404
+    assert client.get(assets + "__notemora/runtime.js").status_code == 404
+    assert client.get(site_path).json() == []
+    with Session(app.state.engine) as db:
+        purge_sites(db)
+        assert db.scalar(select(PublishedSiteFile.site_id).limit(1)) is None
+
+
+def test_views_and_widget_history_are_scoped_to_the_same_site(sandbox_api, project):
+    cabinet, app = sandbox_api
+    project_id = project["id"]
+    base = f"/api/v1/projects/{project_id}"
+    first = publish(cabinet, project, spa="true").json()
+    second = publish(cabinet, project).json()
+    reader, reader_id = new_user(cabinet, app, "reader@example.test")
+    try:
+        frame_1, assets_1, _ = open_site(cabinet, first, "/checkout")
+        # Знание адреса фрейма не даёт прав через другой аккаунт или другую сессию.
+        assert reader.get(frame_1).status_code == 401
+        assert (
+            reader.post("/api/site-access/sandbox", json={"siteId": first["id"]}).status_code == 404
+        )
+        assert reader.get(base + "/sites").status_code == 404
+        assert (
+            cabinet.post(
+                f"/api/projects/{project_id}/members",
+                json={"email": "reader@example.test", "role": "member"},
+            ).status_code
+            == 201
+        )
+        assert publish(reader, project).status_code == 403
+        frame, assets, _ = open_site(reader, first, "/checkout")
+        _, other_assets, _ = open_site(reader, second)
+        assert reader.get(assets_1 + "assets/app.js").status_code == 401
+        one, two = widget(reader, assets), widget(reader, other_assets)
+        payload = new_comment()
+        payload["context"].update(
+            surface="site", pageKey="/checkout", pageTitle="Корзина", url=ORIGIN + "/checkout"
+        )
+        image = io.BytesIO()
+        Image.new("RGB", (20, 20)).save(image, "PNG")
+        snapshot = reader.post(
+            base + "/attachments",
+            files={"file": ("shot.png", image.getvalue(), "image/png")},
+            headers=one,
+        )
+        assert snapshot.status_code == 201, snapshot.text
+        image_id = snapshot.json()["id"]
+        saved = reader.post(
+            base + "/threads",
+            json={**payload, "attachmentIds": [image_id], "captureState": "captured"},
+            headers=one,
+        )
+        assert saved.status_code == 201, saved.text
+        thread = saved.json()
+        assert thread["context"]["siteId"] == first["id"]
+        assert thread["context"]["build"] == "v1"
+        assert reader.get(base + "/threads/" + thread["id"], headers=two).status_code == 404
+        assert reader.get(base + "/attachments/" + image_id, headers=two).status_code == 404
+        assert reader.get(base + "/attachments/" + image_id, headers=one).status_code == 200
+        assert publish(cabinet, project, site_id=first["id"], spa="true").status_code == 200
+        assert reader.get(base + "/threads", headers=one).json()["threads"][0]["id"] == thread["id"]
+        for keyword in ["корзина", "увеличить", "reader@example.test", "/checkout"]:
+            history = cabinet.get(
+                base + "/threads",
+                params={"surface": "site", "siteId": first["id"], "search": keyword},
+            )
+            assert [row["id"] for row in history.json()["threads"]] == [thread["id"]]
+        assert cabinet.delete(f"/api/projects/{project_id}/members/{reader_id}").status_code == 204
+        assert reader.get(frame).status_code == 404
+        assert reader.get(assets + "assets/app.js").status_code == 404
+        assert reader.get(base + "/threads", headers=one).status_code == 404
+        assert cabinet.delete(base + "/sites/" + first["id"]).status_code == 204
+        assert cabinet.get(base + "/threads/" + thread["id"]).status_code == 200
+        assert any(
+            row["id"] == first["id"] and row["url"] is None
+            for row in cabinet.get(base + "/sites?include_expired=true").json()
+        )
+    finally:
+        reader.close()
+
+
+@pytest.mark.parametrize(
+    ("content", "status", "detail"),
+    [
+        (b"7z\xbc\xaf\x27\x1c", 415, "только ZIP"),
+        (b"PK\x03\x04", 422, "повреждён"),
+        (archive(**{"dist/index.html": "<body>Страница</body>"}), 422, "в корне ZIP"),
+        (archive(**{"index.html": "<meta http-equiv='Content-Security-Policy'>"}), 422, "meta CSP"),
+        (archive(**{"index.html": "<body>Страница</body>", ".env": "SYNTHETIC=true"}), 422, ".env"),
+    ],
+)
+def test_unsupported_archives_have_actionable_errors(sandbox_api, project, content, status, detail):
+    browser, _ = sandbox_api
+    response = publish(browser, project, content)
+    assert response.status_code == status, response.text
+    assert detail.casefold() in response.json()["detail"].casefold()
+
+
+def test_package_validation_and_static_html_routes(sandbox_api, project):
+    browser, _ = sandbox_api
+    unsupported = io.BytesIO()
+    with ZipFile(unsupported, "w", ZIP_BZIP2) as compressed:
+        compressed.writestr("index.html", "test")
+    assert "Store и Deflate" in publish(browser, project, unsupported.getvalue()).json()["detail"]
+    content = archive(
+        **{
+            "index.html": "<!doctype html><body><textarea>проверка </body></textarea></body>",
+            "about.html": "<head><title>Страница</title></head><body>О проекте</body>",
+            "__MACOSX/._about.html": "метаданные",
+            "guide/index.html": '<body><img src="../logo.svg">Руководство</body>',
+            "logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
+        }
+    )
+    saved = publish(browser, project, content)
+    assert saved.status_code == 201, saved.text
+    site = saved.json()
+    frame, assets, _ = open_site(browser, site, "/about")
+    page = browser.get(frame, headers=ACCEPT)
+    assert "О проекте" in page.text
+    assert page.text.startswith("<head><base ")
+    assert browser.get(assets + "__MACOSX/._about.html").status_code == 404
+    guide, _, _ = open_site(browser, site, "/guide?p=1")
+    result = browser.get(guide, headers=ACCEPT)
+    assert result.url.path == "/guide/"
+    assert "Руководство" in result.text

@@ -1,14 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod";
-import { attachmentSchema, date, message, request, threadSchema } from "./api";
-import type { Project, Thread } from "./api";
+import {
+  attachmentSchema,
+  date,
+  message,
+  request,
+  siteSchema,
+  threadSchema,
+} from "./api";
+import type { CommentMark, Project, Site, Thread } from "./api";
 import { Empty, Notice } from "./ui";
 
 /** Ссылка Storybook восстанавливает только безопасный id истории, без исходных query-параметров. */
 function sourceLink(thread: Thread) {
   if (!thread.context.url) return "";
   const url = new URL(thread.context.url);
+  if (thread.context.surface === "site" && thread.context.siteId) {
+    const page = thread.context.pageKey;
+    const extra = page.startsWith(url.pathname)
+      ? page.slice(url.pathname.length)
+      : "";
+    const route =
+      /^\?id=[a-z0-9_-]{1,160}$/i.test(extra) &&
+      url.pathname.endsWith("/iframe.html")
+        ? extra
+        : (extra.match(/^#!?\/[^?#]*$/)?.[0] ?? "");
+    return `/sites/${thread.context.siteId}${url.pathname}${route}`;
+  }
   if (thread.context.surface === "storybook")
     url.searchParams.set("id", thread.context.pageKey);
   return url.href;
@@ -64,12 +83,19 @@ export function Screenshot({
 export function Discussions({
   projects,
   openProjects,
+  initialSite,
 }: {
   projects: Project[];
   openProjects: () => void;
+  initialSite?: Site;
 }) {
-  const [projectId, setProjectId] = useState("");
-  const [surface, setSurface] = useState("");
+  const [projectId, setProjectId] = useState(initialSite?.projectId ?? "");
+  const [surface, setSurface] = useState(initialSite ? "site" : "");
+  const [siteId, setSiteId] = useState(initialSite?.id ?? "");
+  const [siteRows, setSiteRows] = useState<Site[]>(
+    initialSite ? [initialSite] : [],
+  );
+  const [siteError, setSiteError] = useState("");
   const [search, setSearch] = useState("");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const pagesLoaded = useRef(1);
@@ -77,8 +103,13 @@ export function Discussions({
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<"reply" | "mark" | "remove" | null>(
+    null,
+  );
+  const busy = pending !== null;
   const [confirm, setConfirm] = useState("");
+  const [replyTarget, setReplyTarget] = useState("");
+  const replyInput = useRef<HTMLTextAreaElement>(null);
   const drafts = useRef(
     new Map<
       string,
@@ -99,7 +130,41 @@ export function Discussions({
   const actualId = projects.some((p) => p.id === projectId)
     ? projectId
     : (projects[0]?.id ?? "");
-  const key = actualId + ":" + selected;
+  useEffect(() => {
+    if (!actualId || surface !== "site") return;
+    const controller = new AbortController();
+    void request(
+      `/v1/projects/${actualId}/sites?include_expired=true`,
+      z.array(siteSchema),
+      {
+        signal: controller.signal,
+      },
+    )
+      .then((sites) => {
+        if (!controller.signal.aborted) {
+          setSiteRows(sites);
+          setSiteError("");
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setSiteError(message(error));
+      });
+    return () => controller.abort();
+  }, [actualId, surface]);
+  const sourceName = (value: Thread) => {
+    if (value.context.surface === "storybook") return "Storybook";
+    if (value.context.surface === "site")
+      return (
+        siteRows.find((site) => site.id === value.context.siteId)?.name ??
+        value.context.siteName ??
+        "Сайт"
+      );
+    return "Приложение";
+  };
+  const thread = threads.find((value) => value.id === selected);
+  const comments = thread?.comments ?? [];
+  const replyTo = comments.find((comment) => comment.id === replyTarget);
+  const key = `${actualId}:${selected}:${replyTo?.id ?? ""}`;
   let current = drafts.current.get(key);
   if (!current) {
     current = {
@@ -139,6 +204,7 @@ export function Discussions({
         do {
           const query = new URLSearchParams({ search });
           if (surface) query.set("surface", surface);
+          if (surface === "site" && siteId) query.set("siteId", siteId);
           if (cursor) query.set("cursor", cursor);
           const data = await request(
             `/v1/projects/${actualId}/threads?${query}`,
@@ -174,7 +240,7 @@ export function Discussions({
           setLoading(false);
       }
     },
-    [actualId, search, surface],
+    [actualId, search, surface, siteId],
   );
   useEffect(() => {
     const controller = new AbortController();
@@ -199,11 +265,24 @@ export function Discussions({
       window.removeEventListener("focus", refresh);
     };
   }, [load, busy, loading]);
-  const thread = threads.find((value) => value.id === selected);
+  const commentIds = new Set(comments.map((comment) => comment.id));
+  const replies = new Map<string, typeof comments>();
+  for (const comment of comments) {
+    if (comment.parentCommentId && commentIds.has(comment.parentCommentId)) {
+      const group = replies.get(comment.parentCommentId) ?? [];
+      group.push(comment);
+      replies.set(comment.parentCommentId, group);
+    }
+  }
+  const orderedComments = comments.flatMap((comment) =>
+    comment.parentCommentId && commentIds.has(comment.parentCommentId)
+      ? []
+      : [comment, ...(replies.get(comment.id) ?? [])],
+  );
   async function reply(event: FormEvent) {
     event.preventDefault();
-    if (!thread || !draft.trim()) return;
-    setBusy(true);
+    if (busy || !thread || !draft.trim()) return;
+    setPending("reply");
     setError("");
     ++latestRequest.current;
     try {
@@ -230,33 +309,56 @@ export function Discussions({
         threadSchema,
         {
           method: "POST",
-          body: intent.prepared,
+          body: { ...intent.prepared, parentCommentId: replyTo?.id },
         },
       );
       setDraft("");
       setFile(null);
       intent.requestId = crypto.randomUUID();
       intent.prepared = null;
+      setReplyTarget("");
       await load();
     } catch (error) {
       setError(message(error));
     } finally {
-      setBusy(false);
+      setPending(null);
+    }
+  }
+  async function setMark(id: string, mark: CommentMark, checked: boolean) {
+    if (busy) return;
+    setPending("mark");
+    setError("");
+    setLoading(false);
+    ++latestRequest.current;
+    try {
+      const updated = await request(
+        `/v1/projects/${actualId}/comments/${id}/status`,
+        threadSchema,
+        { method: "PUT", body: { mark, checked } },
+      );
+      setThreads((values) =>
+        values.map((value) => (value.id === updated.id ? updated : value)),
+      );
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setPending(null);
     }
   }
   async function remove(id: string) {
-    setBusy(true);
+    setPending("remove");
     ++latestRequest.current;
     try {
       await request(`/v1/projects/${actualId}/comments/${id}`, z.undefined(), {
         method: "DELETE",
       });
       setConfirm("");
+      if (replyTarget === id) setReplyTarget("");
       await load();
     } catch (error) {
       setError(message(error));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
   if (!projects.length)
@@ -278,7 +380,10 @@ export function Discussions({
           value={actualId}
           onChange={(event) => {
             setProjectId(event.target.value);
+            setSiteId("");
+            setSiteRows([]);
             setSelected("");
+            setReplyTarget("");
           }}
           disabled={busy}
         >
@@ -289,7 +394,7 @@ export function Discussions({
           ))}
         </select>
         <label className="sr-only" htmlFor="surface-filter">
-          Поверхность
+          Источник
         </label>
         <select
           id="surface-filter"
@@ -297,14 +402,33 @@ export function Discussions({
           value={surface}
           onChange={(event) => setSurface(event.target.value)}
         >
-          <option value="">Все поверхности</option>
+          <option value="">Все источники</option>
           <option value="app">Приложение</option>
           <option value="storybook">Storybook</option>
+          <option value="site">Опубликованные сайты</option>
         </select>
+        {surface === "site" && (
+          <select
+            aria-label="Сайт"
+            value={siteId}
+            disabled={busy}
+            onChange={(event) => setSiteId(event.target.value)}
+          >
+            <option value="">Все сайты</option>
+            {siteRows.map((site) => (
+              <option key={site.id} value={site.id}>
+                {site.name}
+                {site.url ? "" : " (ссылка закрыта)"}
+              </option>
+            ))}
+          </select>
+        )}
         <input
           aria-label="Поиск обсуждений"
           disabled={busy}
-          placeholder="Поиск"
+          type="search"
+          maxLength={200}
+          placeholder="Текст, автор или страница"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
@@ -313,6 +437,7 @@ export function Discussions({
         </button>
       </div>
       {error && <Notice>{error}</Notice>}
+      {surface === "site" && siteError && <Notice>{siteError}</Notice>}
       <div
         className={
           threads.length ? "review-layout" : "review-layout empty-review"
@@ -329,14 +454,11 @@ export function Discussions({
                 disabled={busy}
                 onClick={() => {
                   setSelected(value.id);
+                  setReplyTarget("");
                 }}
               >
                 <div className="thread-row-top">
-                  <span className="badge">
-                    {value.context.surface === "storybook"
-                      ? "Storybook"
-                      : "Приложение"}
-                  </span>
+                  <span className="badge">{sourceName(value)}</span>
                   <span>{value.comments.length}</span>
                 </div>
                 <strong>{value.context.pageTitle}</strong>
@@ -369,11 +491,7 @@ export function Discussions({
           {thread ? (
             <>
               <header className="detail-header">
-                <span className="badge">
-                  {thread.context.surface === "storybook"
-                    ? "Storybook"
-                    : "Приложение"}
-                </span>
+                <span className="badge">{sourceName(thread)}</span>
                 <h2>{thread.context.pageTitle}</h2>
                 <p>{thread.anchor.label}</p>
                 <code>{thread.anchor.selector}</code>
@@ -391,8 +509,15 @@ export function Discussions({
                 </div>
               </header>
               <div className="messages">
-                {thread.comments.map((comment) => (
-                  <article className="comment" key={comment.id}>
+                {orderedComments.map((comment) => (
+                  <article
+                    className={
+                      comment.parentCommentId
+                        ? "comment comment-reply"
+                        : "comment"
+                    }
+                    key={comment.id}
+                  >
                     <header>
                       <strong>{comment.author.name}</strong>
                       <time dateTime={comment.createdAt}>
@@ -414,6 +539,54 @@ export function Discussions({
                           : "Без нового снимка"}
                       </span>
                     )}
+                    <div className="comment-actions">
+                      {(
+                        [
+                          ["fixed", "Исправлено"],
+                          ["confirmed", "Подтверждено"],
+                        ] as const
+                      ).map(([mark, label]) => {
+                        const fixed =
+                          comment.status === "fixed" ||
+                          comment.status === "confirmed";
+                        const pressed =
+                          mark === "fixed"
+                            ? fixed
+                            : comment.status === "confirmed";
+                        return (
+                          <button
+                            key={mark}
+                            className="comment-mark"
+                            aria-pressed={pressed}
+                            aria-disabled={pending === "mark" || undefined}
+                            disabled={
+                              (busy && pending !== "mark") ||
+                              (mark === "confirmed" && !fixed)
+                            }
+                            onClick={() =>
+                              void setMark(comment.id, mark, !pressed)
+                            }
+                          >
+                            <span className="mark-icon" aria-hidden="true">
+                              {pressed ? "✓" : "☐"}
+                            </span>
+                            {label}
+                          </button>
+                        );
+                      })}
+                      {!comment.parentCommentId && (
+                        <button
+                          className="text-button"
+                          disabled={busy}
+                          onClick={() => {
+                            setReplyTarget(comment.id);
+                            replyInput.current?.focus();
+                          }}
+                        >
+                          Ответить
+                        </button>
+                      )}
+                    </div>
                     <footer>
                       <span className="muted small">
                         До {date(comment.expiresAt)}
@@ -449,15 +622,32 @@ export function Discussions({
                 className="reply-form"
                 onSubmit={(event) => void reply(event)}
               >
-                <label htmlFor="reply-body">Ответить в обсуждении</label>
+                <div className="inline-actions">
+                  <label htmlFor="reply-body">
+                    {replyTo
+                      ? `Ответ на комментарий · ${replyTo.author.name}`
+                      : "Ответить в обсуждении"}
+                  </label>
+                  {replyTo && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => {
+                        setReplyTarget("");
+                        replyInput.current?.focus();
+                      }}
+                    >
+                      Отменить ответ
+                    </button>
+                  )}
+                </div>
+                {replyTo && <p className="reply-quote">{replyTo.body}</p>}
                 <textarea
+                  ref={replyInput}
                   id="reply-body"
                   value={draft}
-                  onChange={(event) => {
-                    setDraft(event.target.value);
-                    intent.requestId = crypto.randomUUID();
-                    intent.prepared = null;
-                  }}
+                  onChange={(event) => setDraft(event.target.value)}
                   maxLength={4000}
                   rows={3}
                   placeholder="Ответ"
@@ -467,19 +657,18 @@ export function Discussions({
                 <label className="file-label">
                   Добавить снимок
                   <input
+                    key={key}
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
                     disabled={busy}
-                    onChange={(event) => {
-                      setFile(event.target.files?.[0] ?? null);
-                      intent.requestId = crypto.randomUUID();
-                      intent.prepared = null;
-                    }}
+                    onChange={(event) =>
+                      setFile(event.target.files?.[0] ?? null)
+                    }
                   />
                 </label>
                 {file && <span className="small muted">{file.name}</span>}
                 <button className="primary" disabled={busy || !draft.trim()}>
-                  {busy ? "Отправка…" : "Отправить ответ"}
+                  {pending === "reply" ? "Отправка…" : "Отправить ответ"}
                 </button>
               </form>
             </>

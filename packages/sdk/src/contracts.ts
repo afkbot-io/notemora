@@ -9,7 +9,9 @@ export const attachmentSchema = z.object({
   context: z.record(z.string(), z.unknown()),
 });
 export const contextSchema = z.object({
-  surface: z.enum(["app", "storybook"]),
+  surface: z.enum(["app", "storybook", "site"]),
+  siteId: z.string().optional(),
+  siteName: z.string().optional(),
   pageKey: z.string(),
   pageTitle: z.string(),
   build: z.string(),
@@ -28,6 +30,8 @@ export const anchorSchema = z.object({
 export const commentSchema = z.object({
   id: z.string(),
   body: z.string(),
+  parentCommentId: z.string().nullish(),
+  status: z.enum(["open", "fixed", "confirmed"]).optional(),
   author: z.object({ id: z.string(), name: z.string() }),
   createdAt: z.string().datetime({ offset: true }),
   expiresAt: z.string().datetime({ offset: true }),
@@ -52,6 +56,8 @@ export const projectSchema = z.object({
   origins: z.array(z.string()),
 });
 export type ReviewThread = z.infer<typeof threadSchema>;
+export type ReviewComment = z.infer<typeof commentSchema>;
+export type CommentMark = "fixed" | "confirmed";
 export type ReviewAttachment = z.infer<typeof attachmentSchema>;
 export type ReviewContext = z.infer<typeof contextSchema>;
 export type ReviewAnchor = z.infer<typeof anchorSchema>;

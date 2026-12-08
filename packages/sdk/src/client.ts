@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { attachmentSchema, pageSchema, threadSchema } from "./contracts";
-import type { ReviewAnchor, ReviewContext, ReviewThread } from "./contracts";
+import type {
+  CommentMark,
+  ReviewAnchor,
+  ReviewContext,
+  ReviewThread,
+} from "./contracts";
 
 export class ReviewError extends Error {
   constructor(
@@ -69,7 +74,7 @@ export class ReviewClient {
     );
   }
   async list(
-    surface: "app" | "storybook",
+    surface: ReviewContext["surface"],
     signal?: AbortSignal,
   ): Promise<ReviewThread[]> {
     const threads: ReviewThread[] = [];
@@ -99,12 +104,30 @@ export class ReviewClient {
   ) {
     return this.request("/threads", threadSchema, "POST", input, signal);
   }
-  reply(id: string, input: MessageInput, signal?: AbortSignal) {
+  reply(
+    id: string,
+    input: MessageInput & { parentCommentId?: string },
+    signal?: AbortSignal,
+  ) {
     return this.request(
       `/threads/${encodeURIComponent(id)}/comments`,
       threadSchema,
       "POST",
       input,
+      signal,
+    );
+  }
+  setCommentMark(
+    id: string,
+    mark: CommentMark,
+    checked: boolean,
+    signal?: AbortSignal,
+  ) {
+    return this.request(
+      `/comments/${encodeURIComponent(id)}/status`,
+      threadSchema,
+      "PUT",
+      { mark, checked },
       signal,
     );
   }
@@ -119,7 +142,11 @@ export class ReviewClient {
   }
   upload(blob: Blob, context: Record<string, unknown>, signal?: AbortSignal) {
     const form = new FormData();
-    form.set("file", blob, "review.png");
+    form.set(
+      "file",
+      blob,
+      blob.type === "image/jpeg" ? "review.jpg" : "review.png",
+    );
     form.set("context", JSON.stringify(context));
     return this.request("/attachments", attachmentSchema, "POST", form, signal);
   }

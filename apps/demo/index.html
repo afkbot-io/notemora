@@ -7,9 +7,15 @@
 <button data-review-id="confirm-order" data-review-label="Подтвердить заказ" id="confirm">Подтвердить заказ</button><p id="result" class="muted">При выборе блока это действие не должно запускаться.</p>
 <p class="muted" id="setup"></p></main>
 <script type="module">
-import { initReview } from 'http://127.0.0.1:5290/sdk/review.js';
-const projectId = new URL(location.href).searchParams.get('project');
-if(projectId) { window.review = initReview({serviceUrl:'http://127.0.0.1:5290',projectId,surface:'app',build:'local-demo',page:()=>({key:'checkout-demo',title:'Оформление заказа'})}); }
+const params = new URL(location.href).searchParams;
+const serviceUrl = params.get('service') === 'http://127.0.0.1:5290'
+  ? 'http://127.0.0.1:5290'
+  : 'http://notemora.localhost:5290';
+const projectId = params.get('project');
+if(projectId) {
+  const { initReview } = await import(new URL('/sdk/review.js', serviceUrl).href);
+  window.review = initReview({serviceUrl,projectId,surface:'app',build:'local-demo',page:()=>({key:'checkout-demo',title:'Оформление заказа'})});
+}
 else { document.querySelector('#setup').textContent='Откройте страницу с ?project=<ID проекта из кабинета>. Разрешённый origin: http://127.0.0.1:5291'; }
 document.querySelector('#confirm').addEventListener('click',()=>{document.querySelector('#result').textContent='Действие страницы выполнено';document.querySelector('#result').className='notice';});
 </script></body></html>

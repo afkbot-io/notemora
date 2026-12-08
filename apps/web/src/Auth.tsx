@@ -136,10 +136,20 @@ export function AuthorizeWidget({
     setBusy(true);
     setError("");
     try {
+      const redirect = new URLSearchParams(location.hash.slice(1)).get(
+        "returnTo",
+      );
+      const returnTo = redirect === null ? null : new URL(redirect);
+      const opener: Window | null = window.opener;
       if (
-        !window.opener ||
+        (!returnTo && !opener) ||
         !/^[A-Za-z0-9_-]{16,128}$/.test(state) ||
-        new URL(origin).origin !== origin
+        new URL(origin).origin !== origin ||
+        (returnTo &&
+          (returnTo.origin !== origin ||
+            !["https:", "http:"].includes(returnTo.protocol) ||
+            returnTo.username ||
+            returnTo.password))
       )
         throw new Error("Откройте вход кнопкой в виджете");
       const result = await request(
@@ -154,11 +164,19 @@ export function AuthorizeWidget({
           },
         },
       );
-      window.opener.postMessage(
-        { type: "review:authorization", state, code: result.code },
-        origin,
-      );
-      window.close();
+      if (returnTo) {
+        const callback = new URLSearchParams({
+          __notemora_auth: `${state}.${result.code}`,
+        });
+        returnTo.search += `${returnTo.search ? "&" : "?"}${callback}`;
+        location.replace(returnTo.href);
+      } else if (opener) {
+        opener.postMessage(
+          { type: "review:authorization", state, code: result.code },
+          origin,
+        );
+        window.close();
+      }
     } catch (error) {
       setError(message(error));
       setBusy(false);

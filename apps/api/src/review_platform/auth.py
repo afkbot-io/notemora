@@ -12,6 +12,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from .models import Credential, Invitation, Membership, Project, User
+from .sites import active_site, sandbox_review_path
 from .time import utcnow
 
 PASSWORDS = PasswordHash.recommended()
@@ -46,7 +47,7 @@ def authenticate(request: Request, db: Session = Depends(db_session)) -> Princip
     header = request.headers.get("Authorization", "")
     cookie = not header
     raw = (
-        request.cookies.get(request.app.state.settings.cookie_name, "")
+        request.cookies.get(request.app.state.settings.session_cookie_name, "")
         if cookie
         else header.removeprefix("Bearer ")
     )
@@ -55,7 +56,12 @@ def authenticate(request: Request, db: Session = Depends(db_session)) -> Princip
     credential = db.scalar(select(Credential).where(Credential.digest == digest(raw)))
     if credential is None or credential.revoked or credential.expires_at <= utcnow():
         raise HTTPException(401, "Доступ истёк или отозван")
-    if cookie and credential.kind != "session":
+    if (cookie and credential.kind != "session") or credential.kind in {
+        "site",
+        "site-code",
+        "frame-code",
+        "sandbox",
+    }:
         raise HTTPException(401, "Неверная сессия")
     user = db.get(User, credential.user_id)
     if user is None or not user.active:
@@ -69,8 +75,20 @@ def authenticate(request: Request, db: Session = Depends(db_session)) -> Princip
         parent = db.get(Credential, credential.parent_id)
         if parent is None or parent.revoked or parent.expires_at <= utcnow():
             raise HTTPException(401, "Основная сессия завершена")
-    if credential.kind == "widget" and request.headers.get("Origin") != credential.origin:
-        raise HTTPException(403, "Доступ выдан другому origin")
+    if credential.kind == "widget":
+        if credential.site_id is not None:
+            site = active_site(db, credential.site_id)
+            if site is None or credential.origin != request.app.state.settings.web_origin:
+                raise HTTPException(401, "Сайт недоступен")
+        expected = "null" if credential.site_id is not None else credential.origin
+        if request.headers.get("Origin") != expected:
+            raise HTTPException(403, "Доступ выдан другому origin")
+    if request.headers.get("Origin") == "null" and (
+        credential.kind != "widget"
+        or credential.site_id is None
+        or not sandbox_review_path(request.url.path)
+    ):
+        raise HTTPException(403, "В sandbox доступен только виджет этого сайта")
     if cookie and request.method not in {"GET", "HEAD", "OPTIONS"}:
         if request.headers.get(
             "Origin"

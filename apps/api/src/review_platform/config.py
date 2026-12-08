@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     s3_endpoint_url: str = ""
     s3_region: str = ""
     cookie_name: str = "notemora_session"
+    site_origin: str = ""
+
+    @property
+    def session_cookie_name(self) -> str:
+        """Имя существующей кабинетной cookie сохраняется при включении сайтов."""
+        return self.cookie_name
 
     @model_validator(mode="after")
     def production_transport(self) -> "Settings":

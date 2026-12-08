@@ -15,17 +15,30 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from .auth import Principal, authenticate, db_session, project_role, require_scope
-from .models import Attachment, Comment, Thread, identifier
-from .reviews import add_message, attachment_json, safe_context, thread_json, threads_json
-from .schemas import CaptureContext, CreateThread, Reply
+from .models import Attachment, Comment, PublishedSite, Thread, User, identifier
+from .reviews import (
+    add_message,
+    attachment_json,
+    safe_context,
+    thread_json,
+    threads_json,
+    visible_thread,
+)
+from .schemas import CaptureContext, CommentStatusUpdate, CreateThread, Reply
 from .storage import MAX_UPLOAD, normalize_image
 from .time import utcnow
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}")
+UPPER_CYRILLIC = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+
+
+def search_text(column, pattern: str):
+    """Поиск по кириллице остаётся регистронезависимым при LC_COLLATE=C."""
+    return func.translate(column, UPPER_CYRILLIC, UPPER_CYRILLIC.lower()).ilike(pattern)
 
 
 @router.get("/session")
@@ -47,6 +60,7 @@ def threads(
     surface: str | None = None,
     search: str = Query(default="", max_length=200, pattern=r"^[^\x00]*$"),
     page_key: str | None = Query(default=None, alias="pageKey", max_length=300),
+    site_id: UUID | None = Query(default=None, alias="siteId"),
     cursor: UUID | None = None,
     principal: Principal = Depends(authenticate),
     db: Session = Depends(db_session),
@@ -58,28 +72,43 @@ def threads(
         select(Thread)
         .where(
             Thread.project_id == project_id,
+            visible_thread(principal),
             exists().where(Comment.thread_id == Thread.id, Comment.expires_at > utcnow()),
         )
         .order_by(Thread.id)
     )
     if surface:
-        if surface not in {"app", "storybook"}:
+        if surface not in {"app", "storybook", "site"}:
             raise HTTPException(422, "Неизвестная поверхность")
         query = query.where(Thread.surface == surface)
     if page_key:
         query = query.where(Thread.page_key == page_key)
+    if site_id:
+        query = query.where(Thread.context["siteId"].as_string() == str(site_id))
     if cursor:
         query = query.where(Thread.id > str(cursor))
-    if search:
-        pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    if search := search.strip():
+        pattern = (
+            "%" + search.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        )
         query = query.where(
             or_(
-                Thread.context["pageTitle"].as_string().ilike(pattern),
-                Thread.anchor["label"].as_string().ilike(pattern),
+                search_text(Thread.context["pageTitle"].as_string(), pattern),
+                search_text(Thread.context["siteName"].as_string(), pattern),
+                search_text(Thread.page_key, pattern),
+                search_text(Thread.anchor["label"].as_string(), pattern),
+                exists().where(
+                    PublishedSite.project_id == project_id,
+                    PublishedSite.id == Thread.context["siteId"].as_string(),
+                    search_text(PublishedSite.name, pattern),
+                ),
                 exists().where(
                     Comment.thread_id == Thread.id,
                     Comment.expires_at > utcnow(),
-                    Comment.body.ilike(pattern),
+                    or_(
+                        search_text(Comment.body, pattern),
+                        exists().where(User.id == Comment.user_id, search_text(User.name, pattern)),
+                    ),
                 ),
             )
         )
@@ -99,7 +128,11 @@ def get_thread(
 ):
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:read")
-    row = db.scalar(select(Thread).where(Thread.id == thread_id, Thread.project_id == project_id))
+    row = db.scalar(
+        select(Thread).where(
+            Thread.id == thread_id, Thread.project_id == project_id, visible_thread(principal)
+        )
+    )
     if row is None:
         raise HTTPException(404, "Обсуждение недоступно")
     result = thread_json(db, row, principal, role)
@@ -133,6 +166,51 @@ def reply(
     return thread_json(db, add_message(db, project_id, principal, body, thread_id), principal, role)
 
 
+def lock_comment(db: Session, project_id: str, comment_id: str, principal: Principal) -> Comment:
+    comment = db.scalar(
+        select(Comment)
+        .join(Thread)
+        .where(
+            Comment.id == comment_id,
+            Thread.project_id == project_id,
+            Comment.expires_at > utcnow(),
+            visible_thread(principal),
+        )
+        .with_for_update(of=Comment)
+    )
+    if comment is None:
+        raise HTTPException(404, "Сообщение недоступно")
+    return comment
+
+
+@router.put("/comments/{comment_id}/status")
+def set_comment_status(
+    project_id: str,
+    comment_id: str,
+    body: CommentStatusUpdate,
+    principal: Principal = Depends(authenticate),
+    db: Session = Depends(db_session),
+):
+    """Меняет отметку под блокировкой строки и не продлевает срок комментария."""
+    role = project_role(db, principal, project_id)
+    require_scope(principal, "comments:write")
+    comment = lock_comment(db, project_id, comment_id, principal)
+    if body.mark == "fixed":
+        if not body.checked:
+            comment.status = "open"
+        elif comment.status == "open":
+            comment.status = "fixed"
+    elif body.checked:
+        if comment.status == "open":
+            raise HTTPException(409, "Сначала отметьте комментарий как исправленный")
+        comment.status = "confirmed"
+    elif comment.status == "confirmed":
+        comment.status = "fixed"
+    result = thread_json(db, db.get(Thread, comment.thread_id), principal, role)
+    db.commit()
+    return result
+
+
 @router.delete("/comments/{comment_id}", status_code=204)
 def remove(
     project_id: str,
@@ -143,16 +221,7 @@ def remove(
     """Удаление сообщения сразу закрывает доступ к файлам; физическая очистка фоновая."""
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:write")
-    comment = db.scalar(
-        select(Comment)
-        .join(Thread)
-        .where(
-            Comment.id == comment_id, Thread.project_id == project_id, Comment.expires_at > utcnow()
-        )
-        .with_for_update()
-    )
-    if comment is None:
-        raise HTTPException(404, "Сообщение недоступно")
+    comment = lock_comment(db, project_id, comment_id, principal)
     if comment.user_id != principal.user.id and role not in {"owner", "moderator"}:
         raise HTTPException(403, "Можно удалить только своё сообщение")
     for attachment in db.scalars(select(Attachment).where(Attachment.comment_id == comment.id)):
@@ -177,7 +246,7 @@ def upload(
         metadata = CaptureContext.model_validate_json(context).model_dump(
             mode="json", by_alias=True, exclude_none=True
         )
-        metadata = safe_context(db, project_id, metadata)
+        metadata = safe_context(db, project_id, metadata, principal)
     except (ValueError, TypeError) as error:
         raise HTTPException(422, "Неверный контекст снимка") from error
     raw = file.file.read(MAX_UPLOAD + 1)
@@ -217,12 +286,24 @@ def attachment(
     if row is None or row.project_id != project_id or row.state == "deleted":
         raise HTTPException(404, "Снимок недоступен")
     if row.comment_id:
-        comment = db.get(Comment, row.comment_id)
-        if comment is None or comment.expires_at <= utcnow():
+        visible = db.scalar(
+            select(Comment.id)
+            .join(Thread)
+            .where(
+                Comment.id == row.comment_id,
+                Comment.expires_at > utcnow(),
+                visible_thread(principal),
+            )
+        )
+        if visible is None:
             raise HTTPException(404, "Снимок недоступен")
     elif (
         row.state != "uploaded"
         or row.user_id != principal.user.id
+        or (
+            principal.credential.kind == "widget"
+            and row.context.get("siteId") != principal.credential.site_id
+        )
         or row.created_at < utcnow() - timedelta(hours=1)
     ):
         raise HTTPException(404, "Снимок недоступен")

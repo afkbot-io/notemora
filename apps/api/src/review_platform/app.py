@@ -12,13 +12,19 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, JSONResponse
 from starlette.staticfiles import StaticFiles
 
-from . import auth_routes, project_routes, review_routes
+from . import auth_routes, project_routes, review_routes, site_routes
 from .config import Settings
 from .models import ProjectOrigin
 from .reviews import purge_expired
+from .sites import MAX_ARCHIVE, sandbox_review_path
 from .storage import Storage
 
 LOGGER = logging.getLogger(__name__)
+CABINET_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+    "connect-src 'self'; font-src 'self'; frame-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'self'; form-action 'self'; object-src 'none'"
+)
 
 
 class PlatformMiddleware:
@@ -43,7 +49,12 @@ class PlatformMiddleware:
             return await self.app(scope, receive, send)
         headers = dict(scope["headers"])
         origin = headers.get(b"origin", b"").decode("latin1")
-        allowed = bool(origin) and await run_in_threadpool(self.origin_allowed, origin)
+        path = scope["path"]
+        allowed = (
+            sandbox_review_path(path)
+            if origin == "null"
+            else bool(origin) and await run_in_threadpool(self.origin_allowed, origin)
+        )
         if scope["method"] == "OPTIONS" and origin:
             response_headers = {"Vary": "Origin"}
             if allowed:
@@ -61,7 +72,11 @@ class PlatformMiddleware:
                 {}, status_code=200 if allowed else 403, headers=response_headers
             )(scope, receive, send)
         received = 0
-        limit = 6 * 1024 * 1024 if scope["path"].endswith("/attachments") else 32 * 1024
+        limit = 6 * 1024 * 1024 if path.endswith("/attachments") else 32 * 1024
+        if scope["method"] in {"POST", "PUT"} and path.startswith("/api/v1/projects/"):
+            segments = path.split("/")
+            if len(segments) in {6, 7} and segments[5] == "sites":
+                limit = MAX_ARCHIVE + 64 * 1024
 
         async def limited_receive():
             nonlocal received
@@ -76,6 +91,8 @@ class PlatformMiddleware:
                 extra = [
                     (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"origin-agent-cluster", b"?1"),
                 ]
                 if scope["path"].startswith("/api/"):
                     extra.append((b"cache-control", b"private, no-store"))
@@ -89,7 +106,16 @@ class PlatformMiddleware:
             await send(message)
 
         try:
-            if int(headers.get(b"content-length", b"0")) > limit:
+            length = int(headers.get(b"content-length", b"0"))
+        except ValueError:
+            length = -1
+        if length < 0:
+            await JSONResponse({"detail": "Неверный Content-Length"}, status_code=400)(
+                scope, receive, secured_send
+            )
+            return
+        try:
+            if length > limit:
                 raise BodyTooLarge
             await self.app(scope, limited_receive, secured_send)
         except BodyTooLarge:
@@ -152,9 +178,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.add_middleware(PlatformMiddleware, engine=engine, settings=settings)
+    app.add_middleware(site_routes.SiteSandboxMiddleware, engine=engine, settings=settings)
     app.include_router(auth_routes.router)
     app.include_router(project_routes.router)
     app.include_router(review_routes.router)
+    app.include_router(site_routes.router)
 
     @app.get("/healthz")
     def health():
@@ -187,11 +215,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/")
         @app.get("/activate")
         @app.get("/authorize")
+        @app.get("/sites", include_in_schema=False)
+        @app.get("/sites/{site_path:path}", include_in_schema=False)
         def index():
             return FileResponse(
                 dist / "index.html",
                 headers={
-                    "Cache-Control": "no-cache",
+                    "Cache-Control": "private, no-store",
+                    "Content-Security-Policy": CABINET_CSP,
                 },
             )
 

@@ -37,6 +37,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
               "comments:read",
               "screenshots:read",
               ...(data.get("write") ? ["comments:write"] : []),
+              ...(data.get("publish") ? ["sites:publish"] : []),
             ],
             expiresInDays: Number(data.get("days")),
           },
@@ -109,6 +110,9 @@ export function Tokens({ projects }: { projects: Project[] }) {
                       ? "Чтение и ответы"
                       : "Только чтение"}
                     <span className="table-sub">Снимки включены</span>
+                    {token.scopes.includes("sites:publish") && (
+                      <span className="table-sub">Публикация сайтов</span>
+                    )}
                   </td>
                   <td>
                     {token.revoked ? (
@@ -189,6 +193,12 @@ export function Tokens({ projects }: { projects: Project[] }) {
               <input type="checkbox" name="write" />
               Чтение и ответы
             </label>
+            {projects.some((project) => project.role === "owner") && (
+              <label className="check">
+                <input type="checkbox" name="publish" />
+                Публикация сайтов в проектах, где вы владелец
+              </label>
+            )}
             <label>
               Срок действия
               <select name="days" defaultValue="30">

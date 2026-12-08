@@ -10,11 +10,13 @@ export function Projects({
   owner,
   userId,
   reload,
+  openSites,
 }: {
   projects: Project[];
   owner: boolean;
   userId: string;
   reload: () => Promise<void>;
+  openSites: (projectId: string) => void;
 }) {
   const [editing, setEditing] = useState<Project | "new" | null>(null);
   const [members, setMembers] = useState<Project | null>(null);
@@ -68,7 +70,7 @@ export function Projects({
               <p className="muted">
                 {project.origins.length
                   ? project.origins.join(", ")
-                  : "Сайты ещё не подключены"}
+                  : "Нет внешних интеграций"}
               </p>
               <details>
                 <summary>Подключить виджет</summary>
@@ -78,6 +80,7 @@ export function Projects({
                 <code>{location.origin}</code>
               </details>
               <div className="card-actions">
+                <button onClick={() => openSites(project.id)}>Сайты</button>
                 <button onClick={() => setMembers(project)}>Участники</button>
                 {project.role === "owner" && (
                   <button
@@ -113,7 +116,7 @@ export function Projects({
               />
             </label>
             <label>
-              Разрешённые сайты
+              Внешние сайты с виджетом
               <textarea
                 name="origins"
                 rows={4}

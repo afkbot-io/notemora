@@ -10,8 +10,8 @@ export interface Capture {
 export async function capture(
   anchor: ReviewAnchor,
   onCurrentPage = true,
+  sandbox = false,
 ): Promise<Capture> {
-  const { default: html2canvas } = await import("html2canvas");
   const width = Math.min(innerWidth, 4096),
     height = Math.min(innerHeight, 4096);
   const target = onCurrentPage ? locate(anchor) : null;
@@ -25,7 +25,33 @@ export async function capture(
     targetVisible: target !== null && visibleRect(target) !== null,
     method: "dom-render",
   };
-  const canvas = await html2canvas(document.documentElement, {
+  const canvas = sandbox
+    ? await (
+        await import("./sandbox-capture")
+      ).renderSandbox(
+        width,
+        height,
+        context.scrollX,
+        context.scrollY,
+        context.devicePixelRatio,
+      )
+    : await renderWithClone(width, height);
+  try {
+    let blob = await encode(canvas, "image/png");
+    const uploadLimit = 5 * 1024 * 1024;
+    if (sandbox && blob.size > uploadLimit) {
+      blob = await encode(canvas, "image/jpeg");
+      if (blob.size > uploadLimit) throw new Error("Снимок превышает 5 МиБ");
+    }
+    return { blob, context };
+  } finally {
+    canvas.width = 0;
+  }
+}
+
+async function renderWithClone(width: number, height: number) {
+  const { default: html2canvas } = await import("html2canvas");
+  return html2canvas(document.documentElement, {
     x: scrollX,
     y: scrollY,
     width,
@@ -50,14 +76,15 @@ export async function capture(
       }
     },
   });
-  const blob = await new Promise<Blob>((resolve, reject) =>
+}
+
+function encode(canvas: HTMLCanvasElement, type: "image/png" | "image/jpeg") {
+  return new Promise<Blob>((resolve, reject) =>
     canvas.toBlob(
       (value) =>
         value ? resolve(value) : reject(new Error("Снимок не получен")),
-      "image/png",
+      type,
+      0.82,
     ),
   );
-  canvas.width = 0;
-  canvas.height = 0;
-  return { blob, context };
 }

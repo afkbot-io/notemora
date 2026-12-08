@@ -21,7 +21,7 @@ services:
     command: [review-admin, migrate]
     environment: &api-environment
       REVIEW_DATABASE_URL: postgresql+psycopg://review:review@db:5432/review
-      REVIEW_WEB_ORIGIN: http://127.0.0.1:5292
+      REVIEW_WEB_ORIGIN: http://notemora.localhost:5292
       REVIEW_ENVIRONMENT: development
       REVIEW_COOKIE_SECURE: "false"
       REVIEW_STORAGE_DIR: /app/.local/attachments
