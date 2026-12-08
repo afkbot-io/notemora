@@ -7,6 +7,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": "http://127.0.0.1:8990",
+      "/mcp": "http://127.0.0.1:8990",
       "/healthz": "http://127.0.0.1:8990",
       "^/(?:__notemora/content/|.*[?&]__notemora_view=)":
         "http://127.0.0.1:8990",

@@ -39,6 +39,10 @@ test.beforeEach(async ({ context }) => {
       "/api/tokens": [token],
       "/api/auth/sessions": [],
       [`/api/v1/projects/${projectId}/sites`]: [],
+      [`/api/v1/projects/${projectId}/site-uploads`]: {
+        id: "22222222-3333-4444-8555-666666666666",
+        expiresAt: "2030-01-01T10:00:00Z",
+      },
     };
     if (path in responses) return route.fulfill({ json: responses[path] });
     const asset =
@@ -100,26 +104,25 @@ test("прямая ссылка на токены, инструкция и ко�
   ).toBeVisible();
   const guide = page.getByRole("link", { name: "Инструкция для агента" });
   await expect(guide).toHaveAttribute("href", "/agents.md");
-  await page.getByRole("button", { name: "Копировать ссылку" }).click();
-  await expect(page.getByText("Скопировано", { exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Копировать ссылку на инструкцию" })
+    .click();
   expect(await page.evaluate(() => window.copiedText)).toBe(
     `${origin}/agents.md`,
   );
+  await page.getByRole("button", { name: "Копировать URL MCP" }).click();
+  expect(await page.evaluate(() => window.copiedText)).toBe(`${origin}/mcp`);
   await expect(
     page.getByRole("link", { name: "Скачать SKILL.md" }),
   ).toHaveAttribute("href", "/skills/notemora/SKILL.md");
-  const adapter = page.getByRole("link", { name: "Скачать review-mcp.py" });
-  await expect(adapter).toHaveAttribute("href", "/api/mcp/review-mcp.py");
-  await expect(adapter).toHaveAttribute("download", "review-mcp.py");
+  await expect(
+    page.getByRole("link", { name: "Скачать review-mcp.py" }),
+  ).toHaveCount(0);
   await page.getByText("Показать настройки", { exact: true }).click();
-  const config = page.locator("pre");
-  await expect(config).toContainText('env_vars = ["REVIEW_TOKEN"]');
-  await expect(config).toContainText(`${origin}/api/mcp/review-mcp.py`);
-  await expect(config).not.toContainText("--directory");
-  await page.getByRole("button", { name: "Копировать конфиг" }).click();
-  expect(await page.evaluate(() => window.copiedText)).toBe(
-    await config.textContent(),
-  );
+  await expect(page.getByText("API key", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Authorization: Bearer", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText("Истёк", { exact: true })).toBeVisible();
   await expect(
     page.getByText("Публикация сайтов", { exact: true }),
@@ -148,7 +151,7 @@ test("прямая ссылка на токены, инструкция и ко�
   await expect(dialog).toHaveCount(0);
 });
 
-test("выбор клиента подставляет подходящий конфиг и способ передачи токена", async ({
+test("все шаблоны подключаются по URL MCP без запуска локального процесса", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 850 });
@@ -157,60 +160,60 @@ test("выбор клиента подставляет подходящий ко
     name: "MCP-клиент",
     exact: true,
   });
-  await expect(picker).toHaveValue("codex");
+  await expect(picker).toHaveValue("claude");
   await page.getByText("Показать настройки", { exact: true }).click();
-  await expect(
-    page.getByRole("link", { name: "Исходный код" }),
-  ).toHaveAttribute("href", "https://github.com/afkbot-io/notemora");
+  await expect(page.locator("pre")).toHaveCount(0);
   const config = page.locator("pre");
-  const readConfig = async () => JSON.parse(await config.textContent());
-
-  await picker.selectOption("claude-code");
-  await expect(page.getByText(".mcp.json", { exact: true })).toBeVisible();
-  expect((await readConfig()).mcpServers.notemora).toMatchObject({
-    type: "stdio",
-    command: "uv",
-    args: [
-      "run",
-      "--no-project",
-      "--script",
-      `${origin}/api/mcp/review-mcp.py`,
-    ],
-    env: { REVIEW_SERVICE_URL: origin, REVIEW_TOKEN: "${REVIEW_TOKEN}" },
-  });
-  await expect(
-    page.getByText(".claude/skills/notemora/SKILL.md", { exact: true }),
-  ).toBeVisible();
-
-  await picker.selectOption("claude-desktop");
-  const desktop = (await readConfig()).mcpServers.notemora;
-  expect(desktop.command).toBe("/bin/sh");
-  expect(desktop.env).toEqual({ REVIEW_SERVICE_URL: origin });
-  expect(desktop.args).toContain("Notemora MCP (notemora.example.test)");
-
-  await picker.selectOption("cursor");
-  expect((await readConfig()).mcpServers.notemora.env.REVIEW_TOKEN).toBe(
-    "${env:REVIEW_TOKEN}",
-  );
-
-  await picker.selectOption("vscode");
-  expect((await readConfig()).mcpServers.notemora.env.REVIEW_TOKEN).toBe(
-    "${REVIEW_TOKEN}",
-  );
-
+  for (const [client, credential] of [
+    ["claude-code", "Bearer ${REVIEW_TOKEN}"],
+    ["cursor", "Bearer ${env:REVIEW_TOKEN}"],
+    ["vscode", "Bearer ${REVIEW_TOKEN}"],
+  ]) {
+    await picker.selectOption(client);
+    const server = JSON.parse(await config.textContent()).mcpServers.notemora;
+    expect(server).toMatchObject({
+      url: origin + "/mcp",
+      headers: { Authorization: credential },
+    });
+    expect(server).not.toHaveProperty("command");
+    if (client === "claude-code") {
+      await expect(
+        page.getByText(".claude/skills/notemora/SKILL.md", { exact: true }),
+      ).toBeVisible();
+    }
+  }
+  await picker.selectOption("codex");
+  await expect(config).toContainText('bearer_token_env_var = "REVIEW_TOKEN"');
+  await expect(config).toContainText(`${origin}/mcp`);
+  await expect(config).not.toContainText("command");
   await picker.selectOption("other");
-  expect(await readConfig()).toMatchObject({
-    command: "uv",
-    transport: "stdio",
-  });
-
-  await picker.selectOption("cloud");
-  await expect(config).toContainText(origin + "/api/projects");
-  await expect(page.getByText("claude.ai", { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Копировать команду" }),
-  ).toBeVisible();
+  await expect(page.getByText(/сервер типа Streamable HTTP/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     320,
   );
+});
+
+test("загрузка ZIP через кабинет выдаёт ID для агента", async ({ page }) => {
+  const uploadId = "22222222-3333-4444-8555-666666666666";
+  await page.goto(`${origin}/sites`);
+  await page
+    .getByRole("button", { name: "Загрузить ZIP для MCP", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("ZIP со сборкой").setInputFiles({
+    name: "demo.zip",
+    mimeType: "application/zip",
+    buffer: Buffer.from("test fixture"),
+  });
+  const queued = page.waitForRequest(
+    `${origin}/api/v1/projects/${projectId}/site-uploads`,
+  );
+  await dialog
+    .getByRole("button", { name: "Загрузить ZIP", exact: true })
+    .click();
+  expect((await queued).method()).toBe("POST");
+  await expect(
+    dialog.getByRole("heading", { name: "ZIP готов к публикации" }),
+  ).toBeVisible();
+  await expect(dialog.getByText(uploadId)).toBeVisible();
 });

@@ -484,11 +484,11 @@ td button {
   margin-block: 12px;
   max-width: 75ch;
 }
-.mcp-details {
-  max-width: 75ch;
-  margin-block: 12px;
-  display: grid;
-  gap: 8px;
+.mcp-address {
+  padding: 10px 12px;
+  background: #f5f7fb;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
 }
 .mcp-config li + li {
   margin-top: 5px;

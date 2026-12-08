@@ -29,8 +29,8 @@ from .auth import (
     secret,
 )
 from .config import Settings
-from .models import Credential, Project, PublishedSite, PublishedSiteFile, User
-from .schemas import Wire
+from .models import Credential, Project, PublishedSite, PublishedSiteFile, SiteArchiveUpload, User
+from .schemas import ShortText, Wire
 from .site_documents import (
     CONTENT_PREFIX,
     VIEW_PARAM,
@@ -53,6 +53,9 @@ from .time import utcnow
 
 router = APIRouter(prefix="/api")
 project_path = "/v1/projects/{project_id}/sites"
+uploads_path = "/v1/projects/{project_id}/site-uploads"
+UPLOAD_TTL = timedelta(minutes=30)
+MAX_UPLOADS = 3
 preview_router = APIRouter()
 MIME_OVERRIDES = {
     ".html": "text/html",
@@ -68,6 +71,12 @@ MIME_OVERRIDES = {
 class SiteOpen(Wire):
     site_id: UUID
     target: str = Field(default="/", max_length=2048)
+
+
+class PublishUploadedSite(Wire):
+    name: ShortText
+    spa: bool = False
+    site_id: UUID | None = None
 
 
 @dataclass
@@ -135,6 +144,83 @@ def publisher(db: Session, principal: Principal, project_id: str) -> None:
         raise HTTPException(403, "Публиковать сайты может владелец проекта")
 
 
+@router.post(uploads_path, status_code=201)
+def stage_zip(
+    project_id: UUID,
+    file: Annotated[UploadFile, File()],
+    principal: Principal = Depends(authenticate),
+    db: Session = Depends(db_session),
+):
+    """Сохраняет проверенный ZIP на короткий срок. Файл привязан к проекту и аккаунту."""
+    project = str(project_id)
+    publisher(db, principal, project)
+    content = file.file.read(MAX_ARCHIVE + 1)
+    unpack_site(content)
+    db.scalar(select(Project.id).where(Project.id == project).with_for_update())
+    now = utcnow()
+    db.execute(
+        delete(SiteArchiveUpload).where(
+            SiteArchiveUpload.project_id == project, SiteArchiveUpload.expires_at <= now
+        )
+    )
+    count = db.scalar(
+        select(func.count())
+        .select_from(SiteArchiveUpload)
+        .where(SiteArchiveUpload.project_id == project)
+    )
+    if count >= MAX_UPLOADS:
+        raise HTTPException(
+            409, "В проекте уже есть три ZIP. Опубликуйте один из них или дождитесь истечения срока"
+        )
+    upload = SiteArchiveUpload(
+        project_id=project, user_id=principal.user.id, content=content, expires_at=now + UPLOAD_TTL
+    )
+    db.add(upload)
+    db.flush()
+    result = {"id": upload.id, "projectId": project, "expiresAt": upload.expires_at}
+    db.commit()
+    return result
+
+
+@router.post(uploads_path + "/{upload_id}/publish", status_code=201)
+def publish_staged_zip(
+    project_id: UUID,
+    upload_id: UUID,
+    body: PublishUploadedSite,
+    request: Request,
+    principal: Principal = Depends(authenticate),
+    db: Session = Depends(db_session),
+):
+    """Публикует ранее загруженный ZIP и расходует его одной транзакцией."""
+    project = str(project_id)
+    publisher(db, principal, project)
+    # Стадирование и публикация нового сайта блокируют проект перед архивом.
+    # Одинаковый порядок исключает взаимную блокировку при очистке истёкших ZIP.
+    db.scalar(select(Project.id).where(Project.id == project).with_for_update())
+    upload = db.scalar(
+        select(SiteArchiveUpload)
+        .where(
+            SiteArchiveUpload.id == str(upload_id),
+            SiteArchiveUpload.project_id == project,
+            SiteArchiveUpload.user_id == principal.user.id,
+        )
+        .with_for_update()
+    )
+    if upload is None or upload.expires_at <= utcnow():
+        raise HTTPException(404, "Архив недоступен. Загрузите ZIP для MCP ещё раз")
+    content = upload.content
+    db.delete(upload)
+    return save_site(
+        db,
+        request.app.state.settings,
+        project,
+        content,
+        body.name,
+        body.spa,
+        str(body.site_id) if body.site_id else None,
+    )
+
+
 @router.post(project_path, status_code=201)
 def publish(
     project_id: UUID,
@@ -144,7 +230,14 @@ def publish(
     db: Session = Depends(db_session),
 ):
     publisher(db, principal, str(project_id))
-    return save_site(db, request.app.state.settings, str(project_id), upload)
+    return save_site(
+        db,
+        request.app.state.settings,
+        str(project_id),
+        upload.file.file.read(MAX_ARCHIVE + 1),
+        upload.name,
+        upload.spa,
+    )
 
 
 @router.put(project_path + "/{site_id}")
@@ -157,18 +250,31 @@ def replace(
     db: Session = Depends(db_session),
 ):
     publisher(db, principal, str(project_id))
-    return save_site(db, request.app.state.settings, str(project_id), upload, str(site_id))
+    return save_site(
+        db,
+        request.app.state.settings,
+        str(project_id),
+        upload.file.file.read(MAX_ARCHIVE + 1),
+        upload.name,
+        upload.spa,
+        str(site_id),
+    )
 
 
 def save_site(
-    db: Session, settings: Settings, project_id: str, upload: SiteUpload, site_id: str | None = None
+    db: Session,
+    settings: Settings,
+    project_id: str,
+    archive: bytes,
+    name: str,
+    spa: bool,
+    site_id: str | None = None,
 ) -> dict:
     if settings.environment == "production" and not sdk_source(settings, "review.js").is_file():
         raise HTTPException(503, "Сборка виджета Notemora недоступна на сервере")
-    name = upload.name
     if not name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name):
         raise HTTPException(422, "Укажите название сайта без управляющих символов")
-    files = unpack_site(upload.file.file.read(MAX_ARCHIVE + 1))
+    files = unpack_site(archive)
     if site_id is None:
         db.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
         count = db.scalar(
@@ -191,7 +297,7 @@ def save_site(
         site.version += 1
         db.execute(delete(PublishedSiteFile).where(PublishedSiteFile.site_id == site.id))
     site.name = name.strip()
-    site.spa = upload.spa
+    site.spa = spa
     site.published_at = utcnow()
     site.expires_at = site.published_at + SITE_TTL
     db.flush()

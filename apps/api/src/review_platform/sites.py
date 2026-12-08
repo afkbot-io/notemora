@@ -13,7 +13,7 @@ from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .models import Comment, Credential, PublishedSite, PublishedSiteFile, Thread
+from .models import Comment, Credential, PublishedSite, PublishedSiteFile, SiteArchiveUpload, Thread
 from .time import utcnow
 
 MAX_ARCHIVE = 8 * 1024 * 1024
@@ -178,4 +178,11 @@ def purge_sites(db: Session) -> None:
     db.execute(
         delete(Credential).where(Credential.site_id.is_not(None), Credential.expires_at <= now)
     )
+    expired_uploads = (
+        select(SiteArchiveUpload.id)
+        .where(SiteArchiveUpload.expires_at <= now)
+        .limit(50)
+        .with_for_update(skip_locked=True)
+    )
+    db.execute(delete(SiteArchiveUpload).where(SiteArchiveUpload.id.in_(expired_uploads)))
     db.commit()

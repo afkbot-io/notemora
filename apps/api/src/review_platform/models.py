@@ -134,6 +134,17 @@ class PublishedSiteFile(Base):
     content: Mapped[bytes]
 
 
+class SiteArchiveUpload(Base):
+    __tablename__ = "site_uploads"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    content: Mapped[bytes]
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Thread(Base):
     __tablename__ = "threads"
     __table_args__ = (UniqueConstraint("project_id", "surface", "page_key", "anchor_digest"),)

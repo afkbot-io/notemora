@@ -3,19 +3,20 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
-from importlib.resources import files
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
 from . import auth_routes, project_routes, review_routes, site_routes
 from .config import Settings
 from .models import ProjectOrigin
+from .remote_mcp import RemoteMcp, remote_mcp_lifespan
 from .reviews import purge_expired
 from .sites import MAX_ARCHIVE, sandbox_review_path
 from .storage import Storage
@@ -51,11 +52,12 @@ class PlatformMiddleware:
         headers = dict(scope["headers"])
         origin = headers.get(b"origin", b"").decode("latin1")
         path = scope["path"]
-        allowed = (
-            sandbox_review_path(path)
-            if origin == "null"
-            else bool(origin) and await run_in_threadpool(self.origin_allowed, origin)
-        )
+        if path == "/mcp":
+            allowed = origin == self.settings.web_origin
+        elif origin == "null":
+            allowed = sandbox_review_path(path)
+        else:
+            allowed = bool(origin) and await run_in_threadpool(self.origin_allowed, origin)
         if scope["method"] == "OPTIONS" and origin:
             response_headers = {"Vary": "Origin"}
             if allowed:
@@ -76,7 +78,9 @@ class PlatformMiddleware:
         limit = 6 * 1024 * 1024 if path.endswith("/attachments") else 32 * 1024
         if scope["method"] in {"POST", "PUT"} and path.startswith("/api/v1/projects/"):
             segments = path.split("/")
-            if len(segments) in {6, 7} and segments[5] == "sites":
+            if (len(segments) in {6, 7} and segments[5] == "sites") or (
+                scope["method"] == "POST" and len(segments) == 6 and segments[5] == "site-uploads"
+            ):
                 limit = MAX_ARCHIVE + 64 * 1024
 
         async def limited_receive():
@@ -95,7 +99,7 @@ class PlatformMiddleware:
                     (b"x-frame-options", b"DENY"),
                     (b"origin-agent-cluster", b"?1"),
                 ]
-                if scope["path"].startswith("/api/"):
+                if path == "/mcp" or path.startswith("/api/"):
                     extra.append((b"cache-control", b"private, no-store"))
                 if allowed:
                     extra.extend(
@@ -151,12 +155,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(cleanup_loop())
-        yield
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-        engine.dispose()
+        try:
+            async with remote_mcp_lifespan(settings) as manager:
+                task = asyncio.create_task(cleanup_loop())
+                try:
+                    yield {"mcp_manager": manager}
+                finally:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+        finally:
+            engine.dispose()
 
     app = FastAPI(
         title="Notemora",
@@ -184,6 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(project_routes.router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)
+    app.router.routes.append(Route("/mcp", RemoteMcp(), methods=["GET", "POST", "DELETE"]))
 
     @app.get("/healthz")
     def health():
@@ -192,16 +202,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/version")
     def version():
         return {"service": "notemora", "commit": settings.commit_sha}
-
-    @app.get("/api/mcp/review-mcp.py", include_in_schema=False)
-    def mcp_adapter():
-        """Раздаёт тот же адаптер, который установлен как review-mcp."""
-        source = files("review_mcp").joinpath("server.py").read_bytes()
-        return Response(
-            source,
-            media_type="text/plain",
-            headers={"Content-Disposition": 'attachment; filename="review-mcp.py"'},
-        )
 
     @app.get("/readyz")
     def ready():

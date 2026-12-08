@@ -65,7 +65,9 @@ def publish(client, project, content=None, site_id=None, **options):
 def new_user(client, app, email):
     invitation = client.post("/api/users", json={"email": email, "name": email})
     assert invitation.status_code == 201
-    browser = TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+    browser = TestClient(
+        app, base_url=client.base_url, headers={"Origin": str(client.base_url).rstrip("/")}
+    )
     activation = browser.post(
         "/api/auth/activate",
         json={"token": invitation.json()["activationToken"], "password": PASSWORD},

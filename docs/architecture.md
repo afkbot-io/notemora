@@ -4,7 +4,7 @@
 flowchart LR
   A[Web или Storybook + SDK] -->|Короткий bearer| B[Notemora API]
   C[Кабинет React] -->|Cookie + CSRF| B
-  D[ИИ-агент] --> E[MCP stdio]
+  D[ИИ-агент] --> E[Удалённый MCP /mcp]
   E -->|Персональный токен| B
   B --> F[(PostgreSQL)]
   B --> G[Закрытые WebP: filesystem / S3]

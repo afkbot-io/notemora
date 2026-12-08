@@ -3,11 +3,15 @@ import type { FormEvent } from "react";
 import { z } from "zod";
 import { date, message, request, siteSchema } from "./api";
 import type { Project, Site } from "./api";
-import { Empty, Modal, Notice } from "./ui";
+import { CopyButton, Empty, Modal, Notice } from "./ui";
 
-type Editor = { projectId: string; site?: Site };
+type Editor = { projectId: string; site?: Site; forMcp?: boolean };
 const maxArchive = 8 * 1024 * 1024;
 const pathFor = (id: string) => `/v1/projects/${id}/sites`;
+const stagedUploadSchema = z.object({
+  id: z.string(),
+  expiresAt: z.string(),
+});
 
 export function Sites({
   projects,
@@ -22,6 +26,7 @@ export function Sites({
   const [loaded, setLoaded] = useState<{ projectId: string; sites: Site[] }>();
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<Editor>();
+  const [upload, setUpload] = useState<z.infer<typeof stagedUploadSchema>>();
   const [removing, setRemoving] = useState<Site>();
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -66,10 +71,20 @@ export function Sites({
       setError("Архив должен быть не больше 8 МиБ.");
       return;
     }
-    data.set("spa", data.has("spa") ? "true" : "false");
     setBusy(true);
     setError("");
     try {
+      if (editing.forMcp) {
+        const result = await request(
+          `/v1/projects/${editing.projectId}/site-uploads`,
+          stagedUploadSchema,
+          { method: "POST", body: data },
+        );
+        setEditing(undefined);
+        setUpload(result);
+        return;
+      }
+      data.set("spa", data.has("spa") ? "true" : "false");
       const base = pathFor(editing.projectId);
       const site = await request(
         editing.site ? `${base}/${editing.site.id}` : base,
@@ -153,16 +168,26 @@ export function Sites({
           />
         </label>
         {project.role === "owner" && (
-          <button
-            className="primary"
-            disabled={!rows}
-            onClick={() => {
-              setError("");
-              setEditing({ projectId });
-            }}
-          >
-            Опубликовать ZIP
-          </button>
+          <div className="setup-actions">
+            <button
+              className="primary"
+              disabled={!rows}
+              onClick={() => {
+                setError("");
+                setEditing({ projectId });
+              }}
+            >
+              Опубликовать ZIP
+            </button>
+            <button
+              onClick={() => {
+                setError("");
+                setEditing({ projectId, forMcp: true });
+              }}
+            >
+              Загрузить ZIP для MCP
+            </button>
+          </div>
         )}
       </div>
       <p className="sites-hint muted">
@@ -251,7 +276,13 @@ export function Sites({
       )}
       {editing && (
         <Modal
-          title={editing.site ? "Обновить сайт" : "Опубликовать сайт"}
+          title={
+            editing.forMcp
+              ? "Загрузить ZIP для MCP"
+              : editing.site
+                ? "Обновить сайт"
+                : "Опубликовать сайт"
+          }
           close={() => {
             if (!busy) {
               setEditing(undefined);
@@ -260,16 +291,18 @@ export function Sites({
           }}
         >
           <form onSubmit={submit}>
-            <label>
-              Название
-              <input
-                name="name"
-                required
-                maxLength={160}
-                autoFocus
-                defaultValue={editing.site?.name}
-              />
-            </label>
+            {!editing.forMcp && (
+              <label>
+                Название
+                <input
+                  name="name"
+                  required
+                  maxLength={160}
+                  autoFocus
+                  defaultValue={editing.site?.name}
+                />
+              </label>
+            )}
             <label>
               ZIP со сборкой
               <input
@@ -282,23 +315,42 @@ export function Sites({
             <p className="muted small">
               До 8 МиБ. Файл index.html должен лежать в корне архива.
             </p>
-            <label className="check">
-              <input
-                name="spa"
-                type="checkbox"
-                defaultChecked={editing.site?.spa}
-              />
-              Использовать index.html для маршрутов SPA
-            </label>
+            {!editing.forMcp && (
+              <label className="check">
+                <input
+                  name="spa"
+                  type="checkbox"
+                  defaultChecked={editing.site?.spa}
+                />
+                Использовать index.html для маршрутов SPA
+              </label>
+            )}
             {error && <Notice>{error}</Notice>}
             <button className="primary full" disabled={busy}>
               {busy
                 ? "Загружаем…"
-                : editing.site
-                  ? "Обновить версию"
-                  : "Опубликовать"}
+                : editing.forMcp
+                  ? "Загрузить ZIP"
+                  : editing.site
+                    ? "Обновить версию"
+                    : "Опубликовать"}
             </button>
           </form>
+        </Modal>
+      )}
+      {upload && (
+        <Modal
+          title="ZIP готов к публикации"
+          close={() => setUpload(undefined)}
+        >
+          <p>
+            Передайте агенту ID загрузки и название сайта. Загрузка действует до{" "}
+            {date(upload.expiresAt)}.
+          </p>
+          <p>
+            <code className="break-all">{upload.id}</code>
+          </p>
+          <CopyButton value={upload.id}>Копировать ID загрузки</CopyButton>
         </Modal>
       )}
       {removing && (

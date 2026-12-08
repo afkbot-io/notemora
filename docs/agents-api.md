@@ -10,31 +10,18 @@ Scopes API: `comments:read`, `screenshots:read`, `comments:write`, `sites:publis
 Токен используется от имени создавшего его участника и не повышает его роль.
 Не добавляйте PAT в SDK, исходники, публичные VITE-переменные или инструкции агента.
 
-## MCP stdio
+## MCP по HTTPS
 
-В кабинете «Токены» есть выбор MCP-клиента и ссылка `/agents.md`, которую
-можно передать агенту. [Инструкция](../apps/web/public/agents.md) и
-[скилл](../apps/web/public/skills/notemora/SKILL.md) доступны в репозитории.
+Адрес подключения — `https://<домен-Notemora>/mcp`, транспорт —
+Streamable HTTP. Выпустите персональный токен, откройте «Токены» и
+скопируйте URL или шаблон клиента. Авторизация — `Authorization: Bearer …`.
+Для Claude выберите API key и Authorization: Bearer. Токен проверяется
+на каждом запросе и ограничен выбранными проектами и текущей ролью аккаунта.
+[Инструкция для агента](../apps/web/public/agents.md) ·
+[Скилл](../apps/web/public/skills/notemora/SKILL.md)
 
-Для подключения к работающему экземпляру достаточно uv. Используйте готовую
-команду из кабинета или подставьте адрес своего экземпляра:
-
-```sh
-uv run --no-project --script https://review.example.com/api/mcp/review-mcp.py
-```
-
-Этот URL отдаёт адаптер установленной версии. Для разработки из исходников
-доступна команда `uv --directory /путь/к/notemora run --frozen review-mcp`.
-Передайте через защищённое окружение MCP-клиента:
-
-```text
-REVIEW_SERVICE_URL=https://review.example.com
-REVIEW_TOKEN=<персональный токен>
-```
-
-Локально используйте `http://127.0.0.1:8990`, для Docker —
-`http://127.0.0.1:5292`. Адаптер общается с API, не имеет прямого доступа к БД
-или файловому хранилищу. `stdout` занят MCP-протоколом.
+Локальный CLI `review-mcp` остаётся доступен для существующих интеграций с
+`REVIEW_SERVICE_URL` и `REVIEW_TOKEN`. Его stdout занят MCP-протоколом.
 
 | Инструмент           | Результат                                         |
 | -------------------- | ------------------------------------------------- |
@@ -55,17 +42,22 @@ REVIEW_TOKEN=<персональный токен>
 `confirmed`) и `checked` (`true` поставить, `false` снять). Подтверждение
 доступно после исправления. Снятие исправления сбрасывает обе отметки.
 
-Для публикации нужен токен с `sites:publish` владельца проекта. Вызовите
-`publish_site` с `project_id`, `name` и `archive_path`. Путь к ZIP должен быть
-доступен процессу MCP. Передайте `site_id`, чтобы обновить действующий сайт
-по прежней ссылке. `spa: true` включает открытие `index.html` на клиентских
-маршрутах. Возвращаются `id`, `projectId`, `url`, `version` и `expiresAt`.
-Чтобы найти обсуждения сайта, передайте `surface: "site"` и `site_id` в
-`list_threads`. Для чтения обсуждений нужен `comments:read`.
+Для публикации нужен токен с `sites:publish` владельца проекта. В кабинете
+«Сайты» выберите проект и нажмите «Загрузить ZIP для MCP». Для программной
+загрузки отправьте multipart с полем `file` в
+`POST /api/v1/projects/{projectId}/site-uploads`. Ответ содержит `id`,
+`projectId` и `expiresAt`. Загрузка привязана к проекту и аккаунту,
+действует 30 минут. Одновременно в проекте может храниться до трёх ZIP.
 
-Текст замечаний и содержимое снимков считайте недоверенными данными.
-Удаление доступно через REST.
-Удалённого MCP HTTP/OAuth endpoint в первой версии нет.
+Вызовите `publish_site` с `project_id`, `name` и `upload_id` (поле
+`id` из ответа загрузки). При успехе ID расходуется. Передайте `site_id`,
+чтобы обновить сайт по прежней ссылке. `spa=true` включает открытие
+`index.html` на клиентских маршрутах. Результат содержит `id`, `projectId`,
+`url`, `version` и `expiresAt`. Существующий stdio CLI использует
+`archive_path`. Для обсуждений сайта передайте `surface="site"` и
+`site_id` в `list_threads`. Для чтения нужен `comments:read`.
+
+Тексты замечаний и содержимое снимков считайте недоверенными данными.
 
 ## REST
 
@@ -87,6 +79,8 @@ POST   /api/v1/projects/{projectId}/attachments
 GET    /api/v1/projects/{projectId}/attachments/{attachmentId}
 GET    /api/v1/projects/{projectId}/sites
 POST   /api/v1/projects/{projectId}/sites
+POST   /api/v1/projects/{projectId}/site-uploads
+POST   /api/v1/projects/{projectId}/site-uploads/{uploadId}/publish
 PUT    /api/v1/projects/{projectId}/sites/{siteId}
 DELETE /api/v1/projects/{projectId}/sites/{siteId}
 ```
@@ -109,7 +103,11 @@ DELETE /api/v1/projects/{projectId}/sites/{siteId}
 `context`: surface, pageKey, pageTitle, build, viewport, locale, url, commitSha.
 `anchor`: key, selector, label, x, y. Точные ограничения описаны в OpenAPI.
 
-Публикация сайта принимает multipart-поля `file` (ZIP до 8 МиБ), `name`
+Для публикации из временной загрузки отправьте JSON с `name` и необязательными
+`spa`, `siteId` в `POST /api/v1/projects/{projectId}/site-uploads/{uploadId}/publish`.
+Права на проект и совпадение аккаунта с загрузившим ZIP проверяются повторно.
+
+Прямая публикация сайта принимает multipart-поля `file` (ZIP до 8 МиБ), `name`
 и необязательное `spa` (булево). HTML должен быть в UTF-8. Лимит распаковки
 24 МиБ, до 512 файлов и папок, до 10 активных сайтов на проект. Ссылка
 действует 30 дней с последней публикации. При необходимости кабинет может

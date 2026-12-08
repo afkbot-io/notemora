@@ -5,6 +5,8 @@
 """Stdio MCP над тем же API; полномочия задаются серверным PAT, а не инструментом."""
 
 import os
+from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from pathlib import Path
 from typing import BinaryIO, Literal, TypedDict
 from urllib.parse import urlsplit
@@ -15,6 +17,9 @@ from mcp.server.fastmcp import FastMCP, Image
 
 MAX_ARCHIVE = 8 * 1024 * 1024
 mcp = FastMCP("Notemora")
+internal_api: ContextVar[httpx.AsyncClient | None] = ContextVar(
+    "notemora_internal_api", default=None
+)
 
 
 class SiteResult(TypedDict):
@@ -33,15 +38,8 @@ class UnpublishedSite(TypedDict):
     unpublished: bool
 
 
-async def request(
-    path: str,
-    method: str = "GET",
-    body: dict | None = None,
-    *,
-    archive: BinaryIO | None = None,
-    form: dict[str, str] | None = None,
-) -> httpx.Response:
-    """Передаёт PAT из окружения; не печатает headers и не включает секрет в URL."""
+def local_api(has_archive: bool) -> httpx.AsyncClient:
+    """Создаёт клиент для установленного локально review-mcp."""
     base = os.environ.get("REVIEW_SERVICE_URL", "http://127.0.0.1:8990").rstrip("/")
     parts = urlsplit(base)
     if (
@@ -58,13 +56,28 @@ async def request(
     token = os.environ.get("REVIEW_TOKEN")
     if not token:
         raise ValueError("Задайте персональный REVIEW_TOKEN в окружении MCP")
+    return httpx.AsyncClient(
+        base_url=base,
+        headers={"Authorization": "Bearer " + token},
+        timeout=45 if has_archive else 20,
+        follow_redirects=False,
+    )
+
+
+async def request(
+    path: str,
+    method: str = "GET",
+    body: dict | None = None,
+    *,
+    archive: BinaryIO | None = None,
+    form: dict[str, str] | None = None,
+) -> httpx.Response:
+    """Передаёт авторизацию только в API Notemora."""
     try:
-        async with httpx.AsyncClient(
-            base_url=base,
-            headers={"Authorization": "Bearer " + token},
-            timeout=45 if archive is not None else 20,
-            follow_redirects=False,
-        ) as client:
+        async with AsyncExitStack() as stack:
+            client = internal_api.get()
+            if client is None:
+                client = await stack.enter_async_context(local_api(archive is not None))
             if archive is None:
                 response = await client.request(method, path, json=body)
             else:
@@ -83,7 +96,7 @@ async def request(
             "Нет связи с Notemora. Проверьте REVIEW_SERVICE_URL и доступность API."
         ) from error
     if not response.is_success:
-        if archive is not None and 400 <= response.status_code < 500:
+        if 400 <= response.status_code < 500:
             try:
                 payload = response.json()
             except ValueError:
