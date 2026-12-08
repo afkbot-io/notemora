@@ -1,16 +1,31 @@
 """Подготавливает HTML и локальные ресурсы для документа с непрозрачным origin."""
 
 import re
+from base64 import b64encode
+from collections.abc import Callable
 from html import escape
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from pathlib import PurePosixPath
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 VIEW_PARAM = "__notemora_view"
 CONTENT_PREFIX = "/__notemora/content/"
 LEGACY_WIDGET = '<script type="module" src="/__notemora/widget.js"></script>'
-CSS_URL = re.compile(
-    r"""(url\(\s*)(["']?)(/[^/"'\s)][^"'\s)]*)\2|(\@import\s+)(["'])(/[^/"']+)\5""", re.I
+CSS_STRING = r"""(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')"""
+CSS_REFERENCE = re.compile(
+    rf"""(?P<url>(?<![\w-])url\(\s*)(?P<value>{CSS_STRING}|(?:\\[\s\S]|[^\s"'()\\])+)\s*\)"""
+    rf"""|(?P<import>@import\s+)(?P<import_value>{CSS_STRING})"""
+    rf"""|/\*[\s\S]*?\*/|{CSS_STRING}""",
+    re.I,
 )
+FONT_TYPES = {
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".eot": "application/vnd.ms-fontobject",
+}
+MAX_INLINE_FONT_DATA = 32 * 1024 * 1024
 RESOURCE_REL = {"stylesheet", "modulepreload", "preload", "icon", "manifest", "mask-icon"}
 RESOURCE_ATTRIBUTES = {
     "audio": {"src"},
@@ -46,16 +61,56 @@ def view_target(origin: str, target: str, view_id: str) -> str:
     )
 
 
-def css_with_assets(css: str, prefix: str) -> str:
-    """Переносит CSS-ссылки от корня в каталог ресурсов данного просмотра."""
+class SandboxStyles:
+    """Переносит локальные ссылки и встраивает шрифты из той же публикации."""
 
-    def replace(match: re.Match[str]) -> str:
-        opening, quoted, value, import_prefix, import_quote, import_value = match.groups()
-        if opening is not None:
-            return f"{opening}{quoted}{prefix}{value[1:]}{quoted}"
-        return f"{import_prefix}{import_quote}{prefix}{import_value[1:]}{import_quote}"
+    def __init__(self, origin: str, prefix: str, read_font: Callable[[str], bytes | None]):
+        self.origin = origin
+        self.prefix = prefix
+        self.read_font = read_font
+        self.fonts: dict[str, str] = {}
+        self.remaining = MAX_INLINE_FONT_DATA
 
-    return CSS_URL.sub(replace, css)
+    def font_url(self, value: str, base: str) -> str | None:
+        try:
+            url = urlsplit(urljoin(base, value))
+        except ValueError:
+            return None
+        if f"{url.scheme}://{url.netloc}" != self.origin:
+            return None
+        path = unquote(url.path.removeprefix(self.prefix).lstrip("/"))
+        media_type = FONT_TYPES.get(PurePosixPath(path).suffix.lower())
+        if not media_type:
+            return None
+        if path not in self.fonts:
+            content = self.read_font(path)
+            self.fonts[path] = (
+                f"data:{media_type};base64,{b64encode(content).decode()}" if content else ""
+            )
+        data = self.fonts[path]
+        if not data or len(data) > self.remaining:
+            return None
+        self.remaining -= len(data)
+        return data
+
+    def rewrite(self, css: str, file_path: str) -> str:
+        base = self.origin + "/" + quote(file_path, safe="/")
+
+        def replace(match: re.Match[str]) -> str:
+            opening = match.group("url") or match.group("import")
+            if opening is None:
+                return match[0]
+            token = match.group("value") or match.group("import_value")
+            delimiter = token[0] if token[0] in ('"', "'") else ""
+            value = token[1:-1] if delimiter else token
+            if match.group("url") and (font := self.font_url(value, base)):
+                return f'url("{font}")'
+            if value.startswith("/") and not value.startswith(("//", self.prefix)):
+                suffix = ")" if match.group("url") else ""
+                return f"{opening}{delimiter}{self.prefix}{value[1:]}{delimiter}{suffix}"
+            return match[0]
+
+        return CSS_REFERENCE.sub(replace, css)
 
 
 class SandboxDocument(HTMLParser):
@@ -72,15 +127,17 @@ class SandboxDocument(HTMLParser):
         "noframes",
     )
 
-    def __init__(self, origin: str, view_id: str, route: str, file_path: str):
+    def __init__(
+        self, origin: str, view_id: str, route: str, file_path: str, styles: SandboxStyles
+    ):
         super().__init__(convert_charrefs=False)
         self.origin, self.view_id, self.route = origin, view_id, route
+        self.file_path, self.styles = file_path, styles
         self.prefix = content_path(view_id)
         self.asset_base = self.prefix + file_path.rpartition("/")[0].removeprefix("/")
         if not self.asset_base.endswith("/"):
             self.asset_base += "/"
         self.output: list[str] = []
-        self.have_head = False
         self.bootstrap_added = False
         self.in_style = False
 
@@ -133,7 +190,7 @@ class SandboxDocument(HTMLParser):
                     )
                     attributes[attr] = view_target(self.origin, target, self.view_id)
         if attributes.get("style"):
-            attributes["style"] = css_with_assets(attributes["style"], self.prefix)
+            attributes["style"] = self.styles.rewrite(attributes["style"], self.file_path)
         if "srcset" in attributes and "data:" not in (attributes["srcset"] or ""):
             entries = []
             for entry in (attributes["srcset"] or "").split(","):
@@ -165,7 +222,7 @@ class SandboxDocument(HTMLParser):
             self.output.append(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
-        self.output.append(css_with_assets(data, self.prefix) if self.in_style else data)
+        self.output.append(self.styles.rewrite(data, self.file_path) if self.in_style else data)
 
     def handle_decl(self, decl: str) -> None:
         self.output.append(f"<!{decl}>")

@@ -282,3 +282,37 @@ def test_package_validation_and_static_html_routes(sandbox_api, project):
     result = browser.get(guide, headers=ACCEPT)
     assert result.url.path == "/guide/"
     assert "Руководство" in result.text
+
+
+def test_sandbox_embeds_private_fonts_in_authorized_styles(sandbox_api, project):
+    browser, app = sandbox_api
+    content = archive(
+        **{
+            "index.html": (
+                '<link rel="stylesheet" href="/assets/css/app.css">'
+                "<style>@font-face { font-family: Inline; src: url(/fonts/icons.ttf) }</style>"
+            ),
+            "assets/css/app.css": (
+                '@font-face{font-family: Main;src:url("../../fonts/main%20font.woff2")}'
+                "@font-face{font-family: Icons;src:url(/fonts/icons.ttf)}"
+                ".example::after { content: 'url(/fonts/icons.ttf)' }"
+                ".cover { background: url(../../cover.png) }"
+            ),
+            "fonts/main font.woff2": "font bytes",
+            "fonts/icons.ttf": "icon bytes",
+        }
+    )
+    saved = publish(browser, project, content)
+    assert saved.status_code == 201
+    frame, assets, _ = open_site(browser, saved.json())
+    page = browser.get(frame, headers=ACCEPT)
+    style = browser.get(assets + "assets/css/app.css", headers={"Origin": "null"})
+    assert style.status_code == 200
+    assert "data:font/woff2;base64,Zm9udCBieXRlcw==" in style.text
+    assert "data:font/ttf;base64,aWNvbiBieXRlcw==" in style.text
+    assert "data:font/ttf;base64,aWNvbiBieXRlcw==" in page.text
+    assert "content: 'url(/fonts/icons.ttf)'" in style.text
+    assert "url(../../cover.png)" in style.text
+    with TestClient(app, base_url=ORIGIN) as outsider:
+        assert outsider.get(assets + "assets/css/app.css").status_code == 401
+        assert outsider.get(assets + "fonts/icons.ttf").status_code == 401

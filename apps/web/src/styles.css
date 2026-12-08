@@ -805,9 +805,6 @@ dialog > textarea {
   padding: 10px 16px;
   background: #f5f7fb;
 }
-.published-site-status a {
-  text-decoration: underline;
-}
 .sites-hint {
   margin: 12px 0 20px;
 }

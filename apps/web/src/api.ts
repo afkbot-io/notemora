@@ -120,7 +120,9 @@ export async function request<T>(
     const detail =
       parsed.success && typeof parsed.data.detail === "string"
         ? parsed.data.detail
-        : "Проверьте поля и повторите действие";
+        : response.status >= 500
+          ? "Сервис временно недоступен"
+          : "Сервер отклонил запрос";
     throw new ApiError(response.status, detail);
   }
   return schema.parse(

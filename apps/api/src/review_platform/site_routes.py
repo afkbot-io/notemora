@@ -35,8 +35,8 @@ from .site_documents import (
     CONTENT_PREFIX,
     VIEW_PARAM,
     SandboxDocument,
+    SandboxStyles,
     content_path,
-    css_with_assets,
     view_target,
 )
 from .sites import (
@@ -335,6 +335,14 @@ def sandbox_policy(origin: str, view_id: str, project_id: str) -> str:
     )
 
 
+def sandbox_styles(db: Session, site_id: str, origin: str, view_id: str) -> SandboxStyles:
+    def read_font(path: str) -> bytes | None:
+        font = db.get(PublishedSiteFile, (site_id, path))
+        return font.content if font is not None else None
+
+    return SandboxStyles(origin, content_path(view_id), read_font)
+
+
 def site_document(
     db: Session, site: PublishedSite, path: str
 ) -> tuple[PublishedSiteFile | None, bool]:
@@ -438,7 +446,8 @@ def sandbox_asset(view_id: UUID, path: str, request: Request, db: Session = Depe
     media_type = MIME_OVERRIDES.get(suffix) or mimetypes.guess_type(path)[0]
     content = file.content
     if suffix == ".css":
-        content = css_with_assets(content.decode("utf-8", errors="replace"), prefix).encode()
+        styles = sandbox_styles(db, site.id, settings.web_origin, str(view_id))
+        content = styles.rewrite(content.decode("utf-8", errors="replace"), path).encode()
     return Response(content, media_type=media_type or "application/octet-stream")
 
 
@@ -457,7 +466,10 @@ def sandbox_page(path: str, request: Request, db: Session = Depends(db_session))
         return RedirectResponse(view_target(settings.web_origin, resolved, view_id))
     if file is None:
         raise HTTPException(404, "Страница не найдена в опубликованной сборке")
-    page = SandboxDocument(settings.web_origin, view_id, target, file.path).render(file.content)
+    styles = sandbox_styles(db, site.id, settings.web_origin, view_id)
+    page = SandboxDocument(settings.web_origin, view_id, target, file.path, styles).render(
+        file.content
+    )
     return HTMLResponse(
         page,
         headers={

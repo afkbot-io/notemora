@@ -79,6 +79,7 @@ export function App() {
   if (hosted?.[1])
     return (
       <SiteViewer
+        key={hosted[1]}
         siteId={hosted[1]}
         target={(hosted[2] ?? "/") + location.search + location.hash}
       />

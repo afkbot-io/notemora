@@ -78,7 +78,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
           Выпустить токен
         </button>
       </div>
-      {error && <Notice>{error}</Notice>}
+      {error && !creating && <Notice>{error}</Notice>}
       {tokens.length ? (
         <div className="table-wrap">
           <table>

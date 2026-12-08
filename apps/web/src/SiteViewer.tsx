@@ -9,6 +9,11 @@ const routeEvent = z.object({
   path: z.string().max(2048),
 });
 
+type Access =
+  | { kind: "loading" }
+  | { kind: "error"; detail: string }
+  | { kind: "open"; view: z.infer<typeof openSchema> };
+
 export function SiteViewer({
   siteId,
   target,
@@ -16,35 +21,34 @@ export function SiteViewer({
   siteId: string;
   target: string;
 }) {
-  const [view, setView] = useState<z.infer<typeof openSchema>>();
+  const [access, setAccess] = useState<Access>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [delayed, setDelayed] = useState(false);
   const iframe = useRef<HTMLIFrameElement>(null);
-
-  async function open() {
-    setLoading(true);
-    setError("");
-    setReady(false);
-    setDelayed(false);
-    try {
-      const response = await request("/site-access/sandbox", openSchema, {
-        method: "POST",
-        body: { siteId, target },
-      });
-      if (new URL(response.url).origin !== location.origin)
-        throw new Error("Проверьте адрес кабинета Notemora.");
-      setView(response);
-    } catch (error) {
-      setError(message(error));
-    } finally {
-      setLoading(false);
-    }
-  }
+  const currentTarget = useRef(target);
 
   useEffect(() => {
-    if (!view) return;
+    const controller = new AbortController();
+    void request("/site-access/sandbox", openSchema, {
+      method: "POST",
+      body: { siteId, target: currentTarget.current },
+      signal: controller.signal,
+    })
+      .then((view) => {
+        if (controller.signal.aborted) return;
+        if (new URL(view.url).origin !== location.origin)
+          throw new Error("Сайт находится на другом домене.");
+        setAccess({ kind: "open", view });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          setAccess({ kind: "error", detail: message(error) });
+      });
+    return () => controller.abort();
+  }, [siteId, attempt]);
+
+  useEffect(() => {
     function receive(event: MessageEvent) {
       if (
         event.origin !== "null" ||
@@ -65,70 +69,69 @@ export function SiteViewer({
       )
         return;
       next.searchParams.delete("__notemora_view");
+      currentTarget.current = next.pathname + next.search + next.hash;
       setReady(true);
-      setDelayed(false);
-      window.clearTimeout(timer);
-      const path = `/sites/${siteId}${next.pathname}${next.search}${next.hash}`;
+      const path = `/sites/${siteId}${currentTarget.current}`;
       if (location.pathname + location.search + location.hash !== path)
         history.replaceState(null, "", path);
     }
     window.addEventListener("message", receive);
-    const timer = window.setTimeout(() => setDelayed(true), 8000);
-    return () => {
-      window.removeEventListener("message", receive);
-      window.clearTimeout(timer);
-    };
-  }, [view, siteId]);
+    return () => window.removeEventListener("message", receive);
+  }, [siteId]);
 
-  if (view) {
-    return (
-      <main className="published-site-viewer">
-        {!ready && (
-          <div className="published-site-status" role="status">
-            {delayed ? (
-              <>
-                <span>Сайт не загрузился. Проверьте сообщение ниже.</span>{" "}
-                <button
-                  onClick={() => {
-                    setView(undefined);
-                    setDelayed(false);
-                  }}
-                >
-                  Повторить вход
-                </button>
-              </>
-            ) : (
-              "Загружаем сайт…"
-            )}
-          </div>
-        )}
-        <iframe
-          ref={iframe}
-          src={view.url}
-          title={view.name}
-          sandbox="allow-scripts allow-forms allow-popups allow-downloads"
-          referrerPolicy="no-referrer"
-        />
-      </main>
-    );
+  useEffect(() => {
+    if (access.kind !== "open" || ready) return;
+    const timer = window.setTimeout(() => setDelayed(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [access, ready]);
+
+  function retry() {
+    setAccess({ kind: "loading" });
+    setReady(false);
+    setDelayed(false);
+    setAttempt((value) => value + 1);
   }
 
+  if (access.kind === "loading")
+    return (
+      <main className="loading-page" role="status">
+        Загружаем сайт…
+      </main>
+    );
+
+  if (access.kind === "error")
+    return (
+      <main className="authorize-box">
+        <h1>Сайт недоступен</h1>
+        <Notice>{access.detail}</Notice>
+        <div className="inline-actions">
+          <button onClick={retry}>Повторить</button>
+          <a href="/sites">К списку сайтов</a>
+        </div>
+      </main>
+    );
+
   return (
-    <main className="authorize-box">
-      <div className="brand">
-        <span className="brand-mark">n</span>Notemora
-      </div>
-      <h1>Приватный сайт проекта</h1>
-      <p className="muted">На сайте включатся комментарии от вашего имени.</p>
-      {error && <Notice>{error}</Notice>}
-      <button
-        className="primary full"
-        disabled={loading}
-        onClick={() => void open()}
-      >
-        {loading ? "Проверяем доступ…" : "Открыть сайт"}
-      </button>
-      <a href="/">В кабинет Notemora</a>
+    <main className="published-site-viewer">
+      {!ready && (
+        <div className="published-site-status" role="status">
+          {delayed ? (
+            <>
+              <span>Сайт не загрузился.</span>{" "}
+              <button onClick={retry}>Повторить</button>
+            </>
+          ) : (
+            "Загружаем сайт…"
+          )}
+        </div>
+      )}
+      <iframe
+        ref={iframe}
+        src={access.view.url}
+        title={access.view.name}
+        sandbox="allow-scripts allow-forms allow-popups allow-downloads"
+        referrerPolicy="no-referrer"
+      />
     </main>
   );
 }

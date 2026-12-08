@@ -145,11 +145,10 @@ export function Sites({
           </select>
         </label>
         <label>
-          Название сайта
+          Поиск по названию
           <input
             type="search"
             value={search}
-            placeholder="Найти сайт"
             onChange={(event) => setSearch(event.target.value)}
           />
         </label>
@@ -167,8 +166,7 @@ export function Sites({
         )}
       </div>
       <p className="sites-hint muted">
-        Сайты видны участникам проекта и доступны 30 дней с последней
-        публикации.
+        Участники проекта могут открыть сайт в течение 30 дней с публикации.
       </p>
       {feedback && (
         <p className="site-feedback" role="status">
@@ -273,7 +271,7 @@ export function Sites({
               />
             </label>
             <label>
-              Готовая сборка
+              ZIP со сборкой
               <input
                 name="file"
                 type="file"
@@ -282,7 +280,7 @@ export function Sites({
               />
             </label>
             <p className="muted small">
-              ZIP до 8 МиБ. Поместите index.html и ресурсы в корень архива.
+              До 8 МиБ. Файл index.html должен лежать в корне архива.
             </p>
             <label className="check">
               <input
@@ -314,8 +312,8 @@ export function Sites({
           }}
         >
           <p>
-            Ссылка на «{removing.name}» закроется. Комментарии будут доступны до
-            конца своего срока хранения.
+            Ссылка на «{removing.name}» закроется. Комментарии останутся в
+            истории до истечения их срока.
           </p>
           {error && <Notice>{error}</Notice>}
           <button
