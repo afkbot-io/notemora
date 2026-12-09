@@ -16,7 +16,7 @@ from .auth import (
     user_json,
 )
 from .models import Credential, Invitation, Membership, Project, ProjectOrigin, User
-from .schemas import MemberCreate, ProjectCreate, UserCreate, UserState
+from .schemas import MemberCreate, ProjectCreate, UserCreate, UserRoleUpdate, UserState
 
 router = APIRouter(prefix="/api")
 
@@ -147,12 +147,17 @@ def users(principal: Principal = Depends(owner), db: Session = Depends(db_sessio
 def invite(
     body: UserCreate, principal: Principal = Depends(owner), db: Session = Depends(db_session)
 ):
-    """Создаёт аккаунт без пароля и одноразовую ссылку; письма автоматически не отправляет."""
+    """Создаёт приглашение и, если указан проект, сразу добавляет в него участника."""
+    project = db.get(Project, str(body.project_id)) if body.project_id else None
+    if body.project_id and project is None:
+        raise HTTPException(404, "Проект недоступен")
     if db.scalar(select(User.id).where(User.email == body.email)):
         raise HTTPException(409, "Аккаунт с этим email уже существует")
     user = User(email=body.email, name=body.name)
     db.add(user)
     db.flush()
+    if project is not None:
+        db.add(Membership(project_id=project.id, user_id=user.id, role="member"))
     raw = create_invitation(db, user)
     db.commit()
     return {**user_json(user), "activationToken": raw}
@@ -178,7 +183,7 @@ def user_state(
     principal: Principal = Depends(owner),
     db: Session = Depends(db_session),
 ):
-    user = db.get(User, user_id)
+    user = db.get(User, user_id, with_for_update=True, populate_existing=True)
     if user is None:
         raise HTTPException(404, "Аккаунт недоступен")
     if user.owner or (body.active and not user.password_hash):
@@ -186,5 +191,39 @@ def user_state(
     if not body.active:
         db.execute(update(Credential).where(Credential.user_id == user.id).values(revoked=True))
     user.active = body.active
+    db.commit()
+    return user_json(user)
+
+
+@router.patch("/users/{user_id}/role")
+def user_role(
+    user_id: str,
+    body: UserRoleUpdate,
+    principal: Principal = Depends(owner),
+    db: Session = Depends(db_session),
+):
+    """Меняет роль другого аккаунта на момент запроса под блокировкой обеих записей."""
+    actor_id = principal.user.id
+    if user_id == actor_id:
+        raise HTTPException(409, "Свою роль менять нельзя")
+    users = {
+        row.id: row
+        for row in db.scalars(
+            select(User)
+            .where(User.id.in_([actor_id, user_id]))
+            .order_by(User.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    actor = users.get(actor_id)
+    if actor is None or not actor.active or not actor.owner:
+        raise HTTPException(403, "Нужны права администратора")
+    user = users.get(user_id)
+    if user is None:
+        raise HTTPException(404, "Аккаунт недоступен")
+    if body.owner and not user.active:
+        raise HTTPException(409, "Администратором можно назначить активного участника")
+    user.owner = body.owner
     db.commit()
     return user_json(user)

@@ -236,3 +236,120 @@ test("загрузка ZIP в кабинете сразу публикует с�
   await expect(page.getByRole("link", { name })).toHaveAttribute("href", url);
   await expect(page.getByRole("status")).toHaveText("Сайт опубликован.");
 });
+
+test("администратор меняет роль другого участника", async ({ page }) => {
+  const member = {
+    id: "member",
+    name: "Участник проекта",
+    email: "member@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+  };
+  await page.route(`${origin}/api/users`, (route) =>
+    route.fulfill({ json: [member] }),
+  );
+  await page.route(`${origin}/api/users/${member.id}/role`, (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    const body = route.request().postDataJSON();
+    return route.fulfill({ json: { ...member, owner: body.owner } });
+  });
+  await page.goto(`${origin}/people`);
+  const row = page.getByRole("row").filter({ hasText: member.email });
+  await row.getByRole("button", { name: "Сменить роль" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("combobox", { name: "Роль", exact: true })
+    .selectOption("admin");
+  await dialog.getByRole("button", { name: "Сохранить роль" }).click();
+  await expect(row.getByText("Администратор", { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "Сменить роль" }).click();
+  await dialog
+    .getByRole("combobox", { name: "Роль", exact: true })
+    .selectOption("member");
+  await dialog.getByRole("button", { name: "Сохранить роль" }).click();
+  await expect(row.getByText("Участник", { exact: true })).toBeVisible();
+});
+
+test("администратор может выбрать проект при приглашении", async ({ page }) => {
+  await page.route(`${origin}/api/users`, (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] });
+    const body = route.request().postDataJSON();
+    expect(body.projectId).toBe(projectId);
+    return route.fulfill({
+      status: 201,
+      json: {
+        id: "invitee",
+        name: body.name,
+        email: body.email,
+        active: false,
+        owner: false,
+        state: "invited",
+        activationToken: "synthetic-invitation",
+      },
+    });
+  });
+  await page.goto(`${origin}/people`);
+  await page.getByRole("button", { name: "Пригласить участника" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Имя", { exact: true }).fill("Дизайнер");
+  await dialog
+    .getByLabel("Email", { exact: true })
+    .fill("designer@example.test");
+  await dialog
+    .getByRole("combobox", { name: "Проект", exact: true })
+    .selectOption(projectId);
+  await dialog.getByRole("button", { name: "Создать приглашение" }).click();
+  await expect(
+    dialog.getByRole("heading", { name: "Ссылка активации" }),
+  ).toBeVisible();
+});
+
+test("обычный участник видит ссылку на сайт своего проекта", async ({
+  page,
+}) => {
+  const id = "22222222-3333-4444-8555-666666666666";
+  const url = `${origin}/sites/${id}/`;
+  await page.route(`${origin}/api/auth/me`, (route) =>
+    route.fulfill({
+      json: {
+        csrfToken: "fixture",
+        user: {
+          id: "member",
+          name: "Дизайнер",
+          email: "member@example.test",
+          active: true,
+          state: "active",
+          owner: false,
+        },
+      },
+    }),
+  );
+  await page.route(`${origin}/api/projects`, (route) =>
+    route.fulfill({ json: [{ ...project, role: "member" }] }),
+  );
+  await page.route(`${origin}/api/v1/projects/${projectId}/sites`, (route) =>
+    route.fulfill({
+      json: [
+        {
+          id,
+          projectId,
+          name: "Прототип",
+          version: 1,
+          spa: false,
+          url,
+          publishedAt: "2026-12-09T10:00:00Z",
+          expiresAt: "2027-01-08T10:00:00Z",
+        },
+      ],
+    }),
+  );
+  await page.goto(`${origin}/sites`);
+  await expect(page.getByRole("link", { name: "Прототип" })).toHaveAttribute(
+    "href",
+    url,
+  );
+  await expect(
+    page.getByRole("button", { name: "Опубликовать ZIP" }),
+  ).toHaveCount(0);
+});

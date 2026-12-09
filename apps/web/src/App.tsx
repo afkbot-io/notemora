@@ -221,7 +221,9 @@ export function App() {
             }}
           />
         )}
-        {tab === "people" && me.user.owner && <People />}
+        {tab === "people" && me.user.owner && (
+          <People projects={projects} currentUserId={me.user.id} />
+        )}
         {tab === "tokens" && <Tokens projects={projects} />}
       </main>
     </div>

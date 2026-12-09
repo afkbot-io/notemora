@@ -53,6 +53,7 @@ class Wire(BaseModel):
 class UserCreate(Wire):
     email: str = Field(max_length=254)
     name: ShortText
+    project_id: UUID | None = None
 
     @field_validator("email")
     @classmethod
@@ -155,6 +156,10 @@ class CommentStatusUpdate(Wire):
 
 class UserState(Wire):
     active: bool
+
+
+class UserRoleUpdate(Wire):
+    owner: bool = Field(strict=True)
 
 
 class CaptureContext(Wire):
