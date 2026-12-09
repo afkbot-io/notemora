@@ -18,7 +18,14 @@ from fastapi import (
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from .auth import Principal, authenticate, db_session, project_role, require_scope
+from .auth import (
+    Principal,
+    authenticate,
+    db_session,
+    project_role,
+    require_project_team,
+    require_scope,
+)
 from .models import Attachment, Comment, PublishedSite, Thread, User, identifier
 from .reviews import (
     add_message,
@@ -28,6 +35,7 @@ from .reviews import (
     threads_json,
     visible_thread,
 )
+from .roles import can_manage_project
 from .schemas import CaptureContext, CommentStatusUpdate, CreateThread, Reply
 from .storage import MAX_UPLOAD, normalize_image
 from .time import utcnow
@@ -194,6 +202,7 @@ def set_comment_status(
     """Меняет отметку под блокировкой строки и не продлевает срок комментария."""
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:write")
+    require_project_team(role)
     comment = lock_comment(db, project_id, comment_id, principal)
     if body.mark == "fixed":
         if not body.checked:
@@ -222,7 +231,7 @@ def remove(
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:write")
     comment = lock_comment(db, project_id, comment_id, principal)
-    if comment.user_id != principal.user.id and role not in {"owner", "moderator"}:
+    if comment.user_id != principal.user.id and not can_manage_project(role):
         raise HTTPException(403, "Можно удалить только своё сообщение")
     for attachment in db.scalars(select(Attachment).where(Attachment.comment_id == comment.id)):
         attachment.state = "deleted"

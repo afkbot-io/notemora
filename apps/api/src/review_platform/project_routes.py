@@ -1,7 +1,7 @@
 """Проекты, членство и приглашения в независимый сервис."""
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -13,10 +13,18 @@ from .auth import (
     db_session,
     owner,
     project_role,
+    require_project_team,
     user_json,
 )
 from .models import Credential, Invitation, Membership, Project, ProjectOrigin, User
-from .schemas import MemberCreate, ProjectCreate, UserCreate, UserRoleUpdate, UserState
+from .schemas import (
+    MemberCreate,
+    MemberRoleUpdate,
+    ProjectCreate,
+    UserCreate,
+    UserRoleUpdate,
+    UserState,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -71,24 +79,36 @@ def edit_project(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права владельца проекта")
+    role = project_role(db, principal, project_id)
+    require_project_team(role)
     project = db.get(Project, project_id)
     project.name = body.name
-    from sqlalchemy import delete
 
     db.execute(delete(ProjectOrigin).where(ProjectOrigin.project_id == project_id))
     for origin in body.origins:
         db.add(ProjectOrigin(project_id=project_id, origin=origin))
     db.commit()
-    return project_json(db, project, "owner")
+    return project_json(db, project, role)
+
+
+def lock_project_access(db: Session, principal: Principal, project_id: str) -> None:
+    """Сериализует изменения членства и проверяет полномочия после получения блокировки."""
+    if db.get(Project, project_id, with_for_update=True) is None:
+        raise HTTPException(404, "Проект недоступен")
+    if project_role(db, principal, project_id) != "owner":
+        raise HTTPException(403, "Нужны права администратора проекта")
+
+
+def check_role_change(principal: Principal, user_id: str, role: str) -> None:
+    if user_id == principal.user.id and role != "owner":
+        raise HTTPException(409, "Свою роль администратора проекта менять нельзя")
 
 
 @router.get("/projects/{project_id}/members")
 def members(
     project_id: str, principal: Principal = Depends(cabinet), db: Session = Depends(db_session)
 ):
-    project_role(db, principal, project_id)
+    require_project_team(project_role(db, principal, project_id))
     rows = db.execute(
         select(User, Membership.role)
         .join(Membership, Membership.user_id == User.id)
@@ -104,11 +124,11 @@ def add_member(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права владельца проекта")
+    lock_project_access(db, principal, project_id)
     user = db.scalar(select(User).where(User.email == body.email.strip().casefold()))
     if user is None:
         raise HTTPException(422, "Сначала создайте аккаунт участника")
+    check_role_change(principal, user.id, body.role)
     db.execute(
         insert(Membership)
         .values(project_id=project_id, user_id=user.id, role=body.role)
@@ -120,6 +140,24 @@ def add_member(
     return {**user_json(user), "role": body.role}
 
 
+@router.patch("/projects/{project_id}/members/{user_id}")
+def edit_member_role(
+    project_id: str,
+    user_id: str,
+    body: MemberRoleUpdate,
+    principal: Principal = Depends(cabinet),
+    db: Session = Depends(db_session),
+):
+    lock_project_access(db, principal, project_id)
+    membership = db.get(Membership, (project_id, user_id))
+    if membership is None:
+        raise HTTPException(404, "Участник недоступен")
+    check_role_change(principal, user_id, body.role)
+    membership.role = body.role
+    db.commit()
+    return {**user_json(db.get(User, user_id)), "role": body.role}
+
+
 @router.delete("/projects/{project_id}/members/{user_id}", status_code=204)
 def remove_member(
     project_id: str,
@@ -127,8 +165,7 @@ def remove_member(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права владельца проекта")
+    lock_project_access(db, principal, project_id)
     membership = db.get(Membership, (project_id, user_id))
     if membership is None:
         raise HTTPException(404, "Участник недоступен")
@@ -157,7 +194,7 @@ def invite(
     db.add(user)
     db.flush()
     if project is not None:
-        db.add(Membership(project_id=project.id, user_id=user.id, role="member"))
+        db.add(Membership(project_id=project.id, user_id=user.id, role=body.project_role))
     raw = create_invitation(db, user)
     db.commit()
     return {**user_json(user), "activationToken": raw}

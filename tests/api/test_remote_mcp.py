@@ -118,21 +118,38 @@ def test_publish_files_directly_with_mcp_and_update_with_rest(api, project):
     assert client.get(path.removesuffix(f"/{first['id']}/files")).json()[0]["version"] == 3
 
 
-def test_publish_files_requires_current_owner_role(api, project):
+def test_publish_files_requires_current_team_role(api, project):
     client, app = api
-    email = "mcp-owner@example.test"
+    email = "mcp-team@example.test"
     member, user_id = new_user(client, app, email)
     path = f"/api/projects/{project['id']}/members"
-    assert client.post(path, json={"email": email, "role": "owner"}).is_success
+    assert client.post(path, json={"email": email, "role": "member"}).is_success
     other = issue(member, project, ["sites:publish"])
     args = {
         "project_id": project["id"],
         "name": "Проверка",
         "files": [{"path": "index.html", "content": "<title>Проверка</title>"}],
     }
-    assert not tool(client, other, "publish_site", **args).get("isError")
-    assert client.delete(f"{path}/{user_id}").status_code == 204
+    site = tool(client, other, "publish_site", **args)["structuredContent"]
+    target = f"{path}/{user_id}"
+    assert client.patch(target, json={"role": "guest"}).status_code == 200
     assert tool(client, other, "publish_site", **args)["isError"]
+    assert (
+        member.post(
+            "/api/tokens",
+            json={"name": "Проверка", "projectIds": [project["id"]], "scopes": ["sites:publish"]},
+        ).status_code
+        == 403
+    )
+    reader = issue(member, project, ["comments:read"])
+    assert (
+        tool(client, reader, "list_sites", project_id=project["id"])["structuredContent"]["result"][
+            0
+        ]["id"]
+        == site["id"]
+    )
+    assert client.delete(target).status_code == 204
+    assert tool(client, reader, "list_sites", project_id=project["id"])["isError"]
 
 
 def test_rest_create_from_files_and_validate_the_bundle(api, project):

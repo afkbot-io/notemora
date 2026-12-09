@@ -25,6 +25,7 @@ from .auth import (
     db_session,
     digest,
     project_role,
+    require_project_team,
     require_scope,
     secret,
 )
@@ -125,7 +126,8 @@ def list_sites(
     if principal.credential.kind == "widget":
         raise HTTPException(403, "Список сайтов доступен в кабинете или по PAT")
     project_role(db, principal, str(project_id))
-    require_scope(principal, "sites:publish")
+    if "sites:publish" not in principal.credential.scopes:
+        require_scope(principal, "comments:read")
     now = utcnow()
     visible = PublishedSite.expires_at > now
     if include_expired:
@@ -140,8 +142,7 @@ def list_sites(
 
 def publisher(db: Session, principal: Principal, project_id: str) -> None:
     require_scope(principal, "sites:publish")
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Публиковать сайты может владелец проекта")
+    require_project_team(project_role(db, principal, project_id))
 
 
 @router.post(project_path + "/files", status_code=201)

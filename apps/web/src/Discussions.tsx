@@ -553,6 +553,13 @@ export function Discussions({
                           mark === "fixed"
                             ? fixed
                             : comment.status === "confirmed";
+                        if (comment.canSetStatus === false) {
+                          return comment.status === mark ? (
+                            <span className="badge" key={mark}>
+                              {label}
+                            </span>
+                          ) : null;
+                        }
                         return (
                           <button
                             key={mark}

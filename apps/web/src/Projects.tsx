@@ -1,9 +1,42 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod";
-import { message, projectSchema, request, userSchema } from "./api";
-import type { Project } from "./api";
+import {
+  canManageProject,
+  message,
+  projectRoleLabels,
+  projectRoleOptions,
+  projectRoleSchema,
+  projectSchema,
+  request,
+  userSchema,
+} from "./api";
+import type { Project, ProjectRole } from "./api";
 import { Empty, Modal, Notice } from "./ui";
+
+const projectMemberSchema = userSchema.extend({ role: projectRoleSchema });
+const projectMembersSchema = z.array(projectMemberSchema);
+
+export function ProjectRoleSelect({
+  name = "role",
+  role = "member",
+}: {
+  name?: string;
+  role?: ProjectRole;
+}) {
+  return (
+    <label>
+      Роль в проекте
+      <select name={name} defaultValue={role === "moderator" ? "member" : role}>
+        {projectRoleOptions.map((option) => (
+          <option value={option} key={option}>
+            {projectRoleLabels[option]}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 export function Projects({
   projects,
@@ -67,6 +100,7 @@ export function Projects({
           {projects.map((project) => (
             <article className="project-card" key={project.id}>
               <h2>{project.name}</h2>
+              <p className="badge">{projectRoleLabels[project.role]}</p>
               {project.origins.length ? (
                 <ul className="muted">
                   {project.origins.map((origin) => (
@@ -76,17 +110,21 @@ export function Projects({
               ) : (
                 <p className="muted">Нет внешних интеграций</p>
               )}
-              <details>
-                <summary>Подключить виджет</summary>
-                <p>Project ID</p>
-                <code className="break-all">{project.id}</code>
-                <p>Адрес сервиса</p>
-                <code>{location.origin}</code>
-              </details>
+              {canManageProject(project.role) && (
+                <details>
+                  <summary>Подключить виджет</summary>
+                  <p>Project ID</p>
+                  <code className="break-all">{project.id}</code>
+                  <p>Адрес сервиса</p>
+                  <code>{location.origin}</code>
+                </details>
+              )}
               <div className="card-actions">
                 <button onClick={() => openSites(project.id)}>Сайты</button>
-                <button onClick={() => setMembers(project)}>Участники</button>
-                {project.role === "owner" && (
+                {canManageProject(project.role) && (
+                  <button onClick={() => setMembers(project)}>Участники</button>
+                )}
+                {canManageProject(project.role) && (
                   <button
                     onClick={() => {
                       setError("");
@@ -160,11 +198,11 @@ export function Members({
   userId: string;
   close: () => void;
 }) {
-  const schema = z.array(userSchema.extend({ role: z.string() }));
-  const [rows, setRows] = useState<z.infer<typeof schema>>([]);
+  const [rows, setRows] = useState<z.infer<typeof projectMembersSchema>>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState("");
+  const [editing, setEditing] = useState("");
   async function remove(id: string) {
     setBusy(true);
     setError("");
@@ -182,7 +220,9 @@ export function Members({
   }
   const reload = useCallback(
     async () =>
-      setRows(await request(`/projects/${project.id}/members`, schema)),
+      setRows(
+        await request(`/projects/${project.id}/members`, projectMembersSchema),
+      ),
     [project.id],
   );
   useEffect(() => {
@@ -193,15 +233,32 @@ export function Members({
     setBusy(true);
     const data = new FormData(event.currentTarget);
     try {
-      await request(
-        `/projects/${project.id}/members`,
-        userSchema.extend({ role: z.string() }),
-        {
-          method: "POST",
-          body: { email: data.get("email"), role: data.get("role") },
-        },
-      );
+      await request(`/projects/${project.id}/members`, projectMemberSchema, {
+        method: "POST",
+        body: { email: data.get("email"), role: data.get("role") },
+      });
       await reload();
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function saveRole(event: FormEvent<HTMLFormElement>, memberId: string) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await request(
+        `/projects/${project.id}/members/${memberId}`,
+        projectMemberSchema,
+        { method: "PATCH", body: { role: data.get("role") } },
+      );
+      setRows((current) =>
+        current.map((row) => (row.id === updated.id ? updated : row)),
+      );
+      setEditing("");
     } catch (error) {
       setError(message(error));
     } finally {
@@ -217,9 +274,7 @@ export function Members({
             <span className="muted">{row.email}</span>
           </div>
           <span className="badge">
-            {{ owner: "Владелец", moderator: "Модератор", member: "Участник" }[
-              row.role
-            ] ?? row.role}
+            {projectRoleLabels[row.owner ? "owner" : row.role]}
           </span>
           {project.role === "owner" && row.id !== userId && !row.owner && (
             <div className="inline-actions">
@@ -236,10 +291,44 @@ export function Members({
                     Отмена
                   </button>
                 </>
+              ) : editing === row.id ? (
+                <form onSubmit={(event) => void saveRole(event, row.id)}>
+                  <ProjectRoleSelect role={row.role} />
+                  <div className="inline-actions">
+                    <button disabled={busy} className="primary">
+                      Сохранить роль
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setEditing("")}
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </form>
               ) : (
-                <button disabled={busy} onClick={() => setRemoving(row.id)}>
-                  Удалить
-                </button>
+                <>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      setError("");
+                      setRemoving("");
+                      setEditing(row.id);
+                    }}
+                  >
+                    Сменить роль
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      setEditing("");
+                      setRemoving(row.id);
+                    }}
+                  >
+                    Удалить
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -251,14 +340,7 @@ export function Members({
             Email участника
             <input name="email" type="email" required />
           </label>
-          <label>
-            Роль
-            <select name="role">
-              <option value="member">Участник</option>
-              <option value="moderator">Модератор</option>
-              <option value="owner">Владелец проекта</option>
-            </select>
-          </label>
+          <ProjectRoleSelect />
           <button disabled={busy} className="primary full">
             Сохранить участника
           </button>

@@ -9,6 +9,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from pydantic.alias_generators import to_camel
 
+from .roles import ProjectRole
+
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Scope = Literal["comments:read", "comments:write", "screenshots:read", "sites:publish"]
@@ -54,6 +56,7 @@ class UserCreate(Wire):
     email: str = Field(max_length=254)
     name: ShortText
     project_id: UUID | None = None
+    project_role: ProjectRole = "member"
 
     @field_validator("email")
     @classmethod
@@ -86,7 +89,11 @@ class ProjectCreate(Wire):
 
 class MemberCreate(Wire):
     email: str = Field(max_length=254)
-    role: Literal["owner", "moderator", "member"] = "member"
+    role: ProjectRole = "member"
+
+
+class MemberRoleUpdate(Wire):
+    role: ProjectRole
 
 
 class TokenCreate(Wire):

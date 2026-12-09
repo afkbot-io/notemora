@@ -36,6 +36,7 @@ export const commentSchema = z.object({
   createdAt: z.string().datetime({ offset: true }),
   expiresAt: z.string().datetime({ offset: true }),
   canDelete: z.boolean(),
+  canSetStatus: z.boolean().optional(),
   captureState: z.enum(["none", "captured", "failed"]),
   attachments: z.array(attachmentSchema),
 });

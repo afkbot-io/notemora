@@ -18,6 +18,7 @@ from .admin import create_user, set_password
 from .auth import bootstrap_owner
 from .config import Settings
 from .reviews import purge_expired
+from .roles import PROJECT_ROLES
 from .schemas import UserCreate
 from .storage import Storage
 
@@ -47,7 +48,7 @@ def main() -> None:
     create.add_argument("--name", required=True)
     create.add_argument("--admin", action="store_true")
     create.add_argument("--project", type=UUID)
-    create.add_argument("--role", choices=["member", "moderator", "owner"], default="member")
+    create.add_argument("--role", choices=PROJECT_ROLES, default="member")
     create.add_argument("--password-stdin", action="store_true")
     reset = commands.add_parser("set-password")
     reset.add_argument("--email", required=True)

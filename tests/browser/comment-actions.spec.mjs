@@ -65,3 +65,30 @@ for (const surface of ["виджет", "кабинет"]) {
     await expect(general).toHaveValue(unsent);
   });
 }
+
+for (const surface of ["виджет", "кабинет"]) {
+  test(`гость видит статус и может ответить: ${surface}`, async ({
+    page,
+    context,
+  }) => {
+    const panel =
+      surface === "виджет"
+        ? (await openWidget(page, context, { existing: true, guest: true }))
+            .panel
+        : await openCabinet(page, context, { guest: true });
+    if (surface === "виджет") await panel.locator(".row").click();
+
+    const comment = panel
+      .getByRole("article")
+      .filter({ hasText: "Проверить отступы" });
+    await expect(
+      comment.getByText("Подтверждено", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      comment.getByRole("button", { name: /Исправлено|Подтверждено/ }),
+    ).toHaveCount(0);
+    await expect(
+      comment.getByRole("button", { name: "Ответить", exact: true }),
+    ).toBeEnabled();
+  });
+}

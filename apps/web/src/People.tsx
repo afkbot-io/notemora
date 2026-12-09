@@ -4,6 +4,7 @@ import { z } from "zod";
 import { message, request, userSchema } from "./api";
 import type { Project, User } from "./api";
 import { CopyButton, Modal, Notice } from "./ui";
+import { ProjectRoleSelect } from "./Projects";
 
 export function People({
   projects,
@@ -14,6 +15,7 @@ export function People({
 }) {
   const [users, setUsers] = useState<User[]>([]);
   const [adding, setAdding] = useState(false);
+  const [invitedProject, setInvitedProject] = useState("");
   const [editingRole, setEditingRole] = useState<User>();
   const [activation, setActivation] = useState("");
   const [error, setError] = useState("");
@@ -40,6 +42,7 @@ export function People({
             name: data.get("name"),
             email: data.get("email"),
             projectId: data.get("project") || null,
+            projectRole: data.get("projectRole") ?? undefined,
           },
         },
       );
@@ -123,6 +126,7 @@ export function People({
           className="primary"
           onClick={() => {
             setError("");
+            setInvitedProject("");
             setAdding(true);
           }}
         >
@@ -218,7 +222,8 @@ export function People({
                   Проект
                   <select
                     name="project"
-                    defaultValue=""
+                    value={invitedProject}
+                    onChange={(event) => setInvitedProject(event.target.value)}
                     aria-describedby="invite-project-help"
                   >
                     <option value="">Без проекта</option>
@@ -229,6 +234,7 @@ export function People({
                     ))}
                   </select>
                 </label>
+                {invitedProject && <ProjectRoleSelect name="projectRole" />}
                 <p className="muted small" id="invite-project-help">
                   После активации участнику будут доступны сайты выбранного
                   проекта.

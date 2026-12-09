@@ -35,14 +35,16 @@ Streamable HTTP. Выпустите персональный токен, отк�
 | `list_sites`          | Ссылки, версии и сроки активных сайтов             |
 | `unpublish_site`     | Закрытие ссылки и удаление файлов сайта            |
 
-Для `add_reply` и `set_comment_status` нужен scope `comments:write`.
+Для `add_reply` и `set_comment_status` нужен scope `comments:write`. Менять
+отметки могут члены команды и администраторы проекта.
 Передайте `parent_comment_id` в `add_reply`, чтобы ответить на комментарий
 верхнего уровня. Сохраняйте один UUID `request_id` при сетевом повторе ответа.
 В `set_comment_status` передайте `project_id`, `comment_id`, `mark` (`fixed` или
 `confirmed`) и `checked` (`true` поставить, `false` снять). Подтверждение
 доступно после исправления. Снятие исправления сбрасывает обе отметки.
 
-Для публикации нужен токен с `sites:publish` владельца проекта.
+Для публикации нужен токен с `sites:publish` члена команды или администратора проекта.
+`list_sites` доступен с `comments:read` или `sites:publish`.
 Вызовите `publish_site` с `project_id`, `name` и массивом `files`.
 Передайте `site_id`, чтобы обновить сайт по прежней ссылке. `spa=true`
 включает открытие `index.html` на клиентских маршрутах. Результат
