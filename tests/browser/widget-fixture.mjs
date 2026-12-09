@@ -9,7 +9,13 @@ export const service = "https://review.example.test";
 
 async function mockService(
   context,
-  { existing = false, cabinet = false, dashboard = false, twoComments = false },
+  {
+    existing = false,
+    cabinet = false,
+    dashboard = false,
+    twoComments = false,
+    guest = false,
+  },
 ) {
   const headers = {
     "Access-Control-Allow-Origin": origin,
@@ -41,6 +47,7 @@ async function mockService(
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
         canDelete: true,
+        ...(guest ? { canSetStatus: false, status: "confirmed" } : {}),
         captureState: "none",
         attachments: [],
       },
@@ -102,7 +109,7 @@ async function mockService(
                 {
                   id: "synthetic-ui",
                   name: "Доставка",
-                  role: "member",
+                  role: guest ? "guest" : "member",
                   origins: [origin],
                 },
               ]
@@ -195,11 +202,12 @@ async function mockService(
   });
 }
 
-export async function openCabinet(page, context) {
+export async function openCabinet(page, context, { guest = false } = {}) {
   await mockService(context, {
     dashboard: true,
     existing: true,
     twoComments: true,
+    guest,
   });
   await page.goto(service);
   return page.getByRole("region", { name: "Переписка" });
@@ -217,9 +225,10 @@ export async function openWidget(
     embedded = false,
     pageUrl = origin,
     twoComments = false,
+    guest = false,
   } = {},
 ) {
-  await mockService(context, { existing, cabinet, twoComments });
+  await mockService(context, { existing, cabinet, twoComments, guest });
   await context.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/frame-host") {

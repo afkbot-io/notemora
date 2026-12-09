@@ -24,6 +24,7 @@ from .auth import (
     user_json,
 )
 from .models import AuthorizationCode, Credential, Invitation, LoginAttempt, ProjectOrigin, User
+from .roles import can_manage_project
 from .schemas import Activate, Authorize, Exchange, Login, TokenCreate
 from .time import utcnow
 
@@ -276,9 +277,10 @@ def create_token(
 ):
     """Показывает PAT один раз. Полномочия не превышают текущие права владельца."""
     projects = sorted({str(value) for value in body.project_ids})
-    for project_id in projects:
-        project_role(db, principal, project_id)
+    roles = [project_role(db, principal, project_id) for project_id in projects]
     scopes = sorted(set(body.scopes))
+    if "sites:publish" in scopes and not any(can_manage_project(role) for role in roles):
+        raise HTTPException(403, "Выберите хотя бы один проект, где вы можете публиковать сайты")
     if "comments:write" in scopes and "comments:read" not in scopes:
         raise HTTPException(422, "Запись комментариев требует также разрешение чтения")
     raw = secret("rv_pat_")

@@ -12,6 +12,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from .models import Credential, Invitation, Membership, Project, User
+from .roles import can_manage_project
 from .sites import active_site, sandbox_review_path
 from .time import utcnow
 
@@ -132,6 +133,11 @@ def project_role(db: Session, principal: Principal, project_id: str) -> str:
     if membership is None:
         raise HTTPException(404, "Проект недоступен")
     return membership.role
+
+
+def require_project_team(role: str) -> None:
+    if not can_manage_project(role):
+        raise HTTPException(403, "Нужна роль члена команды или администратора проекта")
 
 
 def create_invitation(db: Session, user: User) -> str:

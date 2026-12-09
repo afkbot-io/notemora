@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod";
-import { date, message, request, tokenSchema } from "./api";
+import { canManageProject, date, message, request, tokenSchema } from "./api";
 import type { Project, Token } from "./api";
 import { CopyButton, Empty, Modal, Notice } from "./ui";
 import { McpSetup } from "./McpSetup";
@@ -43,6 +43,16 @@ export function Tokens({ projects }: { projects: Project[] }) {
           : "Для одного токена можно выбрать до 50 проектов",
       );
       form.querySelector<HTMLInputElement>('input[name="projects"]')?.focus();
+      return;
+    }
+    if (
+      data.has("publish") &&
+      !projects.some(
+        (project) =>
+          projectIds.includes(project.id) && canManageProject(project.role),
+      )
+    ) {
+      setError("Выберите хотя бы один проект, где вы можете публиковать сайты");
       return;
     }
     setBusy(true);
@@ -225,16 +235,18 @@ export function Tokens({ projects }: { projects: Project[] }) {
             </fieldset>
             <p className="muted small">
               Токен даёт доступ к чтению комментариев и снимков в выбранных
-              проектах.
+              проектах. Члены команды и администраторы также могут менять
+              отметки с правом записи.
             </p>
             <label className="check">
               <input type="checkbox" name="write" />
-              Ответы и отметки
+              Ответы на комментарии
             </label>
-            {projects.some((project) => project.role === "owner") && (
+            {projects.some((project) => canManageProject(project.role)) && (
               <label className="check">
                 <input type="checkbox" name="publish" />
-                Публикация сайтов в выбранных проектах, где вы владелец
+                Публикация сайтов в выбранных проектах, где вы член команды или
+                администратор
               </label>
             )}
             <label>

@@ -276,6 +276,7 @@ test("администратор может выбрать проект при �
     if (route.request().method() === "GET") return route.fulfill({ json: [] });
     const body = route.request().postDataJSON();
     expect(body.projectId).toBe(projectId);
+    expect(body.projectRole).toBe("guest");
     return route.fulfill({
       status: 201,
       json: {
@@ -299,15 +300,16 @@ test("администратор может выбрать проект при �
   await dialog
     .getByRole("combobox", { name: "Проект", exact: true })
     .selectOption(projectId);
+  await dialog
+    .getByRole("combobox", { name: "Роль в проекте", exact: true })
+    .selectOption("guest");
   await dialog.getByRole("button", { name: "Создать приглашение" }).click();
   await expect(
     dialog.getByRole("heading", { name: "Ссылка активации" }),
   ).toBeVisible();
 });
 
-test("обычный участник видит ссылку на сайт своего проекта", async ({
-  page,
-}) => {
+test("гость видит ссылку на сайт своего проекта", async ({ page }) => {
   const id = "22222222-3333-4444-8555-666666666666";
   const url = `${origin}/sites/${id}/`;
   await page.route(`${origin}/api/auth/me`, (route) =>
@@ -326,7 +328,7 @@ test("обычный участник видит ссылку на сайт св
     }),
   );
   await page.route(`${origin}/api/projects`, (route) =>
-    route.fulfill({ json: [{ ...project, role: "member" }] }),
+    route.fulfill({ json: [{ ...project, role: "guest" }] }),
   );
   await page.route(`${origin}/api/v1/projects/${projectId}/sites`, (route) =>
     route.fulfill({
@@ -352,4 +354,91 @@ test("обычный участник видит ссылку на сайт св
   await expect(
     page.getByRole("button", { name: "Опубликовать ZIP" }),
   ).toHaveCount(0);
+});
+
+test("член команды может публиковать сайты и менять настройки проекта", async ({
+  page,
+}) => {
+  const account = {
+    id: "team",
+    name: "Член команды",
+    email: "team@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+  };
+  await page.route(`${origin}/api/auth/me`, (route) =>
+    route.fulfill({ json: { csrfToken: "fixture", user: account } }),
+  );
+  await page.route(`${origin}/api/projects`, (route) =>
+    route.fulfill({ json: [{ ...project, role: "member" }] }),
+  );
+  await page.route(`${origin}/api/projects/${projectId}/members`, (route) =>
+    route.fulfill({
+      json: [
+        { ...account, role: "member" },
+        { ...account, id: "colleague", name: "Коллега", role: "guest" },
+      ],
+    }),
+  );
+  await page.goto(`${origin}/sites`);
+  await expect(
+    page.getByRole("button", { name: "Опубликовать ZIP" }),
+  ).toBeEnabled();
+  await page.getByRole("link", { name: "Проекты", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Настроить" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Создать проект" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Участники" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Коллега", { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Сменить роль" }),
+  ).toHaveCount(0);
+  await expect(
+    dialog.getByRole("button", { name: "Сохранить участника" }),
+  ).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Закрыть" }).click();
+  await page.getByRole("link", { name: "Токены", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Выпустить токен", exact: true })
+    .click();
+  await expect(
+    page.getByRole("checkbox", {
+      name: /Публикация сайтов в выбранных проектах/,
+    }),
+  ).toBeVisible();
+});
+
+test("администратор проекта меняет роль гостя на члена команды", async ({
+  page,
+}) => {
+  const guest = {
+    id: "guest",
+    name: "Рецензент",
+    email: "guest@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+    role: "guest",
+  };
+  const path = `${origin}/api/projects/${projectId}/members`;
+  await page.route(path, (route) => route.fulfill({ json: [guest] }));
+  await page.route(`${path}/${guest.id}`, (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    expect(route.request().postDataJSON()).toEqual({ role: "member" });
+    return route.fulfill({ json: { ...guest, role: "member" } });
+  });
+  await page.goto(`${origin}/projects`);
+  await page.getByRole("button", { name: "Участники" }).click();
+  const dialog = page.getByRole("dialog");
+  const editor = dialog.locator(".person-row").filter({ hasText: guest.email });
+  await expect(editor.locator(".badge")).toHaveText("Гость");
+  await editor.getByRole("button", { name: "Сменить роль" }).click();
+  await editor
+    .getByRole("combobox", { name: "Роль в проекте" })
+    .selectOption("member");
+  await editor.getByRole("button", { name: "Сохранить роль" }).click();
+  await expect(editor.locator(".badge")).toHaveText("Член команды");
 });

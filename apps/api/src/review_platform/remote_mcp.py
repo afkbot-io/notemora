@@ -64,7 +64,9 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
         site_id: str | None = None,
         spa: bool = False,
     ) -> tools.SiteResult:
-        """Публикует файлы статической сборки. Нужен sites:publish владельца проекта.
+        """Публикует файлы статической сборки.
+
+        Нужен токен sites:publish члена команды или администратора проекта.
 
         Передайте files с относительными путями, index.html в корне и содержимым.
         Для текста используйте encoding=utf8 (по умолчанию), для двоичных файлов —

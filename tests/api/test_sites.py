@@ -184,7 +184,7 @@ def test_views_and_widget_history_are_scoped_to_the_same_site(sandbox_api, proje
         assert (
             cabinet.post(
                 f"/api/projects/{project_id}/members",
-                json={"email": "reader@example.test", "role": "member"},
+                json={"email": "reader@example.test", "role": "guest"},
             ).status_code
             == 201
         )
@@ -320,7 +320,7 @@ def test_sandbox_embeds_private_fonts_in_authorized_styles(sandbox_api, project)
         assert outsider.get(assets + "fonts/icons.ttf").status_code == 401
 
 
-def test_invited_project_member_lists_and_opens_site_with_widget(sandbox_api, project):
+def test_invited_guest_lists_and_opens_site_with_widget(sandbox_api, project):
     admin, app = sandbox_api
     site = publish(admin, project).json()
     other_project = admin.post(
@@ -329,7 +329,12 @@ def test_invited_project_member_lists_and_opens_site_with_widget(sandbox_api, pr
     other_site = publish(admin, other_project).json()
     invitation = admin.post(
         "/api/users",
-        json={"email": "reviewer@example.test", "name": "Участник", "projectId": project["id"]},
+        json={
+            "email": "reviewer@example.test",
+            "name": "Участник",
+            "projectId": project["id"],
+            "projectRole": "guest",
+        },
     )
     assert invitation.status_code == 201
     with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as member:
@@ -340,7 +345,7 @@ def test_invited_project_member_lists_and_opens_site_with_widget(sandbox_api, pr
         assert activation.status_code == 200
         assert activation.json()["user"]["owner"] is False
         member.headers["X-CSRF-Token"] = activation.json()["csrfToken"]
-        assert member.get("/api/projects").json() == [{**project, "role": "member"}]
+        assert member.get("/api/projects").json() == [{**project, "role": "guest"}]
         path = f"/api/v1/projects/{project['id']}/sites"
         rows = member.get(path)
         assert rows.status_code == 200

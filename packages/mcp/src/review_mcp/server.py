@@ -200,7 +200,7 @@ async def set_comment_status(
 async def publish_site(
     project_id: str, name: str, archive_path: str, site_id: str | None = None, spa: bool = False
 ) -> SiteResult:
-    """Публикует готовый локальный ZIP с index.html в корне. Нужен sites:publish.
+    """Публикует ZIP. Нужен токен sites:publish члена команды или администратора проекта.
 
     Передайте site_id, чтобы обновить действующий сайт по той же приватной ссылке.
     Используйте spa для приложения, которому нужен index.html на клиентских маршрутах.
@@ -230,7 +230,7 @@ async def publish_site(
 
 @mcp.tool()
 async def list_sites(project_id: str) -> list[SiteResult]:
-    """Показывает действующие сайты, ссылки и сроки публикаций проекта. Нужен sites:publish."""
+    """Показывает действующие сайты проекта. Нужен comments:read или sites:publish."""
     return (await request(f"/api/v1/projects/{UUID(project_id)}/sites")).json()
 
 
