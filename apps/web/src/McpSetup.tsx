@@ -113,9 +113,6 @@ export function McpSetup() {
         <a className="action-link" href={skillPath} download="SKILL.md">
           Скачать SKILL.md
         </a>
-        <a className="action-link" href="/sites">
-          Загрузить ZIP для MCP
-        </a>
       </div>
     </section>
   );

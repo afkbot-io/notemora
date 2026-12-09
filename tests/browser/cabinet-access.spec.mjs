@@ -39,10 +39,6 @@ test.beforeEach(async ({ context }) => {
       "/api/tokens": [token],
       "/api/auth/sessions": [],
       [`/api/v1/projects/${projectId}/sites`]: [],
-      [`/api/v1/projects/${projectId}/site-uploads`]: {
-        id: "22222222-3333-4444-8555-666666666666",
-        expiresAt: "2030-01-01T10:00:00Z",
-      },
     };
     if (path in responses) return route.fulfill({ json: responses[path] });
     const asset =
@@ -193,27 +189,50 @@ test("все шаблоны подключаются по URL MCP без зап�
   );
 });
 
-test("загрузка ZIP через кабинет выдаёт ID для агента", async ({ page }) => {
-  const uploadId = "22222222-3333-4444-8555-666666666666";
+test("загрузка ZIP в кабинете сразу публикует сайт", async ({ page }) => {
+  const name = "Прототип";
+  const id = "22222222-3333-4444-8555-666666666666";
+  const path = `${origin}/api/v1/projects/${projectId}/sites`;
+  const url = `${origin}/sites/${id}/`;
+  await page.route(path, async (route) => {
+    if (route.request().method() === "GET") return route.fallback();
+    return route.fulfill({
+      status: 201,
+      json: {
+        id,
+        projectId,
+        name,
+        version: 1,
+        spa: true,
+        url,
+        publishedAt: "2026-12-09T10:00:00Z",
+        expiresAt: "2027-01-08T10:00:00Z",
+      },
+    });
+  });
   await page.goto(`${origin}/sites`);
-  await page
-    .getByRole("button", { name: "Загрузить ZIP для MCP", exact: true })
-    .click();
+  await expect(
+    page.getByText("Загрузить ZIP для MCP", { exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Опубликовать ZIP" }).click();
   const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Название").fill(name);
   await dialog.getByLabel("ZIP со сборкой").setInputFiles({
     name: "demo.zip",
     mimeType: "application/zip",
     buffer: Buffer.from("test fixture"),
   });
-  const queued = page.waitForRequest(
-    `${origin}/api/v1/projects/${projectId}/site-uploads`,
+  await dialog.getByLabel("Использовать index.html для маршрутов SPA").check();
+  const submitted = page.waitForRequest(
+    (request) => request.url() === path && request.method() === "POST",
   );
   await dialog
-    .getByRole("button", { name: "Загрузить ZIP", exact: true })
+    .getByRole("button", { name: "Опубликовать", exact: true })
     .click();
-  expect((await queued).method()).toBe("POST");
-  await expect(
-    dialog.getByRole("heading", { name: "ZIP готов к публикации" }),
-  ).toBeVisible();
-  await expect(dialog.getByText(uploadId)).toBeVisible();
+  expect((await submitted).headers()["content-type"]).toContain(
+    "multipart/form-data",
+  );
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("link", { name })).toHaveAttribute("href", url);
+  await expect(page.getByRole("status")).toHaveText("Сайт опубликован.");
 });

@@ -1,13 +1,12 @@
-"""Проверка удалённого MCP с действующими правами проекта и загрузкой ZIP."""
+"""Проверка удалённого MCP с действующими правами проекта и прямой отправкой файлов."""
 
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 
-from review_platform.time import utcnow
-from sqlalchemy import text
+from review_platform.models import PublishedSiteFile
 from sqlalchemy.orm import Session
 
-from .test_sites import archive, new_user
+from .test_sites import new_user
 
 
 def issue(client, project, scopes):
@@ -36,22 +35,6 @@ def tool(client, token, tool_name, **arguments):
     return response.json()["result"]
 
 
-def stage(client, project, content=None, token=None):
-    return client.post(
-        f"/api/v1/projects/{project['id']}/site-uploads",
-        headers={"Authorization": "Bearer " + token["secret"]} if token else {},
-        files={
-            "file": (
-                "sample.zip",
-                content
-                if content is not None
-                else archive(**{"index.html": "<title>Прототип</title>"}),
-                "application/zip",
-            )
-        },
-    )
-
-
 def test_remote_initialization_authentication_and_isolation(api, project):
     client, _ = api
     second = client.post("/api/projects", json={"name": "Второй проект"}).json()
@@ -74,7 +57,8 @@ def test_remote_initialization_authentication_and_isolation(api, project):
     assert "mcp-session-id" not in initialized.headers
     listed = rpc(client, "tools/list", {}, token).json()["result"]["tools"]
     publication = next(entry for entry in listed if entry["name"] == "publish_site")
-    assert "upload_id" in publication["inputSchema"]["properties"]
+    assert "files" in publication["inputSchema"]["properties"]
+    assert "upload_id" not in publication["inputSchema"]["properties"]
     assert "archive_path" not in publication["inputSchema"]["properties"]
 
     def list_ids(credential):
@@ -88,77 +72,92 @@ def test_remote_initialization_authentication_and_isolation(api, project):
     assert rpc(client, "tools/list", {}, token).status_code == 401
 
 
-def test_zip_stage_scope_ownership_expiration_and_publish(api, project):
+def test_publish_files_directly_with_mcp_and_update_with_rest(api, project):
     client, app = api
     second = client.post("/api/projects", json={"name": "Второй проект"}).json()
     publisher = issue(client, project, ["sites:publish"])
     reader = issue(client, project, ["comments:read"])
     outsider = issue(client, second, ["sites:publish"])
-    assert stage(client, project, b"wrong archive").status_code == 415
-    assert stage(client, project, token=reader).status_code == 403
-    assert stage(client, project, token=outsider).status_code == 404
-    response = stage(client, project)
-    assert response.status_code == 201, response.text
-    upload_id = response.json()["id"]
-    assert client.get(f"/api/v1/projects/{project['id']}/sites").json() == []
-    args = {"project_id": project["id"], "name": "Прототип", "upload_id": upload_id}
+    files = [
+        {"path": "index.html", "content": "<title>Прототип</title>" + " " * 33000},
+        {
+            "path": "assets/font.woff2",
+            "content": b64encode(bytes(range(256))).decode(),
+            "encoding": "base64",
+        },
+    ]
+    args = {"project_id": project["id"], "name": "Прототип", "files": files, "spa": True}
     assert tool(client, reader, "publish_site", **args)["isError"]
     assert tool(client, outsider, "publish_site", **args)["isError"]
-    assert tool(client, outsider, "publish_site", **(args | {"project_id": second["id"]}))[
-        "isError"
-    ]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        attempts = list(
-            pool.map(lambda _: tool(client, publisher, "publish_site", **args, spa=True), range(2))
-        )
-    assert sum(not attempt.get("isError") for attempt in attempts) == 1
-    published = next(attempt for attempt in attempts if not attempt.get("isError"))
-    first = published["structuredContent"]
+    first = tool(client, publisher, "publish_site", **args)["structuredContent"]
     assert first["url"] == f"http://testserver/sites/{first['id']}/"
+    assert first["version"] == 1
     assert first["spa"]
-    assert tool(client, publisher, "publish_site", **args)["isError"]
-    update_id = stage(client, project, token=publisher).json()["id"]
-    update = tool(
-        client, publisher, "publish_site", **(args | {"upload_id": update_id}), site_id=first["id"]
-    )
-    assert update["structuredContent"]["version"] == 2
-    assert update["structuredContent"]["url"] == first["url"]
-
-    expired = stage(client, project).json()["id"]
     with Session(app.state.engine) as db:
-        db.execute(
-            text("UPDATE site_uploads SET expires_at = :past WHERE id = :id"),
-            {"past": utcnow() - timedelta(seconds=1), "id": expired},
-        )
-        db.commit()
-    assert tool(client, publisher, "publish_site", **(args | {"upload_id": expired}))["isError"]
+        font = db.get(PublishedSiteFile, (first["id"], "assets/font.woff2"))
+        assert font and font.content == bytes(range(256))
+
+    replaced = tool(client, publisher, "publish_site", **args, site_id=first["id"])
+    assert replaced["structuredContent"]["version"] == 2
+    assert replaced["structuredContent"]["url"] == first["url"]
+
+    path = f"/api/v1/projects/{project['id']}/sites/{first['id']}/files"
+    headers = {"Authorization": "Bearer " + publisher["secret"]}
+    body = {"name": "Версия 2", "files": files}
+    update = client.put(path, headers=headers, json=body)
+    assert update.status_code == 200, update.text
+    assert update.json()["version"] == 3
+    assert update.json()["url"] == first["url"]
+
+    failed = client.put(
+        path,
+        headers=headers,
+        json=body | {"files": [{"path": "index.html", "content": "%%%?", "encoding": "base64"}]},
+    )
+    assert failed.status_code == 422
+    assert client.get(path.removesuffix(f"/{first['id']}/files")).json()[0]["version"] == 3
 
 
-def test_archive_cannot_be_consumed_by_another_owner_or_after_role_change(api, project):
+def test_publish_files_requires_current_owner_role(api, project):
     client, app = api
-    member, user_id = new_user(client, app, "mcp-owner@example.test")
-    path = f"/api/projects/{project['id']}/members"
     email = "mcp-owner@example.test"
+    member, user_id = new_user(client, app, email)
+    path = f"/api/projects/{project['id']}/members"
     assert client.post(path, json={"email": email, "role": "owner"}).is_success
     other = issue(member, project, ["sites:publish"])
-    uploaded = stage(client, project)
-    assert uploaded.is_success
-    assert tool(
-        client,
-        other,
-        "publish_site",
-        project_id=project["id"],
-        name="Проверка",
-        upload_id=uploaded.json()["id"],
-    )["isError"]
-    own = stage(member, project)
-    assert own.is_success
+    args = {
+        "project_id": project["id"],
+        "name": "Проверка",
+        "files": [{"path": "index.html", "content": "<title>Проверка</title>"}],
+    }
+    assert not tool(client, other, "publish_site", **args).get("isError")
     assert client.delete(f"{path}/{user_id}").status_code == 204
-    assert tool(
-        client,
-        other,
-        "publish_site",
-        project_id=project["id"],
-        name="Проверка",
-        upload_id=own.json()["id"],
-    )["isError"]
+    assert tool(client, other, "publish_site", **args)["isError"]
+
+
+def test_rest_create_from_files_and_validate_the_bundle(api, project):
+    client, _ = api
+    publisher = issue(client, project, ["sites:publish"])
+    prefix = f"/api/v1/projects/{project['id']}"
+    headers = {"Authorization": "Bearer " + publisher["secret"]}
+    index = {"path": "index.html", "content": "<title>Проверка</title>"}
+    for path in [
+        "index.html",
+        "index.html/script.js",
+        ".env",
+        "/about.html",
+        "__notemora/runtime.js",
+    ]:
+        result = client.post(
+            prefix + "/sites/files",
+            headers=headers,
+            json={"name": "Сайт", "files": [index, {"path": path, "content": "test"}]},
+        )
+        assert result.status_code == 422, result.text
+    assert client.get(prefix + "/sites").json() == []
+    result = client.post(
+        prefix + "/sites/files", headers=headers, json={"name": "Сайт", "files": [index]}
+    )
+    assert result.status_code == 201, result.text
+    assert result.json()["id"] == client.get(prefix + "/sites").json()[0]["id"]
+    assert client.post(prefix + "/site-uploads", headers=headers).status_code == 404

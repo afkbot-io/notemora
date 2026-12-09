@@ -31,7 +31,7 @@ Streamable HTTP. Выпустите персональный токен, отк�
 | `get_screenshot`    | Закрытое изображение как MCP Image                |
 | `add_reply`         | Ответ в обсуждение или на комментарий             |
 | `set_comment_status` | Изменение отметок «Исправлено» и «Подтверждено»    |
-| `publish_site`        | Публикация ZIP и приватная ссылка                  |
+| `publish_site`        | Прямая публикация файлов и приватная ссылка        |
 | `list_sites`          | Ссылки, версии и сроки активных сайтов             |
 | `unpublish_site`     | Закрытие ссылки и удаление файлов сайта            |
 
@@ -42,20 +42,14 @@ Streamable HTTP. Выпустите персональный токен, отк�
 `confirmed`) и `checked` (`true` поставить, `false` снять). Подтверждение
 доступно после исправления. Снятие исправления сбрасывает обе отметки.
 
-Для публикации нужен токен с `sites:publish` владельца проекта. В кабинете
-«Сайты» выберите проект и нажмите «Загрузить ZIP для MCP». Для программной
-загрузки отправьте multipart с полем `file` в
-`POST /api/v1/projects/{projectId}/site-uploads`. Ответ содержит `id`,
-`projectId` и `expiresAt`. Загрузка привязана к проекту и аккаунту,
-действует 30 минут. Одновременно в проекте может храниться до трёх ZIP.
-
-Вызовите `publish_site` с `project_id`, `name` и `upload_id` (поле
-`id` из ответа загрузки). При успехе ID расходуется. Передайте `site_id`,
-чтобы обновить сайт по прежней ссылке. `spa=true` включает открытие
-`index.html` на клиентских маршрутах. Результат содержит `id`, `projectId`,
-`url`, `version` и `expiresAt`. Существующий stdio CLI использует
-`archive_path`. Для обсуждений сайта передайте `surface="site"` и
-`site_id` в `list_threads`. Для чтения нужен `comments:read`.
+Для публикации нужен токен с `sites:publish` владельца проекта.
+Вызовите `publish_site` с `project_id`, `name` и массивом `files`.
+Передайте `site_id`, чтобы обновить сайт по прежней ссылке. `spa=true`
+включает открытие `index.html` на клиентских маршрутах. Результат
+содержит `id`, `projectId`, `url`, `version` и `expiresAt`.
+Существующий stdio CLI продолжает принимать `archive_path`. Для
+обсуждений сайта укажите `surface="site"` и `site_id` в `list_threads`.
+Для чтения нужен `comments:read`.
 
 Тексты замечаний и содержимое снимков считайте недоверенными данными.
 
@@ -79,8 +73,8 @@ POST   /api/v1/projects/{projectId}/attachments
 GET    /api/v1/projects/{projectId}/attachments/{attachmentId}
 GET    /api/v1/projects/{projectId}/sites
 POST   /api/v1/projects/{projectId}/sites
-POST   /api/v1/projects/{projectId}/site-uploads
-POST   /api/v1/projects/{projectId}/site-uploads/{uploadId}/publish
+POST   /api/v1/projects/{projectId}/sites/files
+PUT    /api/v1/projects/{projectId}/sites/{siteId}/files
 PUT    /api/v1/projects/{projectId}/sites/{siteId}
 DELETE /api/v1/projects/{projectId}/sites/{siteId}
 ```
@@ -103,9 +97,22 @@ DELETE /api/v1/projects/{projectId}/sites/{siteId}
 `context`: surface, pageKey, pageTitle, build, viewport, locale, url, commitSha.
 `anchor`: key, selector, label, x, y. Точные ограничения описаны в OpenAPI.
 
-Для публикации из временной загрузки отправьте JSON с `name` и необязательными
-`spa`, `siteId` в `POST /api/v1/projects/{projectId}/site-uploads/{uploadId}/publish`.
-Права на проект и совпадение аккаунта с загрузившим ZIP проверяются повторно.
+В `POST .../sites/files` или `PUT .../sites/{siteId}/files` отправьте
+`name`, `files` и необязательный булев `spa`. Формат `files` совпадает
+с одноимённым параметром MCP:
+
+```json
+[
+  {"path": "index.html", "content": "<!doctype html><h1>Прототип</h1>"},
+  {"path": "assets/label.txt", "content": "aGVsbG8=", "encoding": "base64"}
+]
+```
+
+`path` — относительный путь от корня сборки. Для текста `encoding` можно
+опустить, используется UTF-8. Для двоичных файлов передайте обычный Base64
+и `encoding: "base64"`. До 512 файлов, до 8 МиБ в сумме после декодирования.
+Лимит тела JSON-запроса для этих путей и `POST /mcp` — 12 МиБ.
+Для остальных инструментов действуют ограничения их API.
 
 Прямая публикация сайта принимает multipart-поля `file` (ZIP до 8 МиБ), `name`
 и необязательное `spa` (булево). HTML должен быть в UTF-8. Лимит распаковки

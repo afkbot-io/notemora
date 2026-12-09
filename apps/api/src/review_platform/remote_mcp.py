@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 from mcp.server.fastmcp import FastMCP
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import Field
 from review_mcp import server as tools
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -19,6 +21,7 @@ from starlette.types import Receive, Scope, Send
 
 from .auth import authenticate
 from .config import Settings
+from .sites import MAX_ENTRIES, MAX_FILES_BODY, PublishFile
 
 
 def allowed_origins(settings: Settings) -> list[str]:
@@ -27,7 +30,7 @@ def allowed_origins(settings: Settings) -> list[str]:
 
 @asynccontextmanager
 async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTTPSessionManager]:
-    """Регистрирует те же инструменты над API и специальную публикацию из загруженного ZIP."""
+    """Регистрирует те же инструменты над API и прямую публикацию файлов."""
     hosts = [urlsplit(settings.web_origin).netloc]
     if settings.environment != "production":
         hosts += ["127.0.0.1:*", "localhost:*", "[::1]:*"]
@@ -35,7 +38,7 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
         "Notemora",
         stateless_http=True,
         json_response=True,
-        max_request_body_size=32 * 1024,
+        max_request_body_size=MAX_FILES_BODY,
         transport_security=TransportSecuritySettings(
             allowed_hosts=hosts,
             allowed_origins=allowed_origins(settings),
@@ -55,22 +58,28 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
 
     @server.tool()
     async def publish_site(
-        project_id: str, name: str, upload_id: str, site_id: str | None = None, spa: bool = False
+        project_id: str,
+        name: str,
+        files: Annotated[list[PublishFile], Field(min_length=1, max_length=MAX_ENTRIES)],
+        site_id: str | None = None,
+        spa: bool = False,
     ) -> tools.SiteResult:
-        """Публикует загруженный ZIP по upload_id. Нужен sites:publish владельца проекта.
+        """Публикует файлы статической сборки. Нужен sites:publish владельца проекта.
 
-        Загрузите ZIP в кабинете «Сайты» → «Загрузить ZIP для MCP» или POST
-        /api/v1/projects/{project_id}/site-uploads. Загрузка действует 30 минут,
-        используется один раз и доступна аккаунту, загрузившему её.
-        Передайте site_id для обновления по прежней ссылке. Включите spa для
-        клиентских маршрутов. Сайт видят участники проекта в течение 30 дней.
+        Передайте files с относительными путями, index.html в корне и содержимым.
+        Для текста используйте encoding=utf8 (по умолчанию), для двоичных файлов —
+        encoding=base64. До 512 файлов, до 8 МиБ суммарно после декодирования.
+        site_id обновляет сайт по прежней ссылке. spa включает клиентские маршруты.
+        Ссылка доступна участникам проекта 30 дней.
         """
-        body = {"name": name, "spa": spa, "siteId": str(UUID(site_id)) if site_id else None}
+        endpoint = f"/api/v1/projects/{UUID(project_id)}/sites"
+        if site_id:
+            endpoint += f"/{UUID(site_id)}"
         return (
             await tools.request(
-                f"/api/v1/projects/{UUID(project_id)}/site-uploads/{UUID(upload_id)}/publish",
-                "POST",
-                body,
+                endpoint + "/files",
+                "PUT" if site_id else "POST",
+                {"name": name, "spa": spa, "files": [file.model_dump() for file in files]},
             )
         ).json()
 

@@ -18,7 +18,7 @@ from .config import Settings
 from .models import ProjectOrigin
 from .remote_mcp import RemoteMcp, remote_mcp_lifespan
 from .reviews import purge_expired
-from .sites import MAX_ARCHIVE, sandbox_review_path
+from .sites import MAX_ARCHIVE, MAX_FILES_BODY, sandbox_review_path
 from .storage import Storage
 
 LOGGER = logging.getLogger(__name__)
@@ -78,10 +78,12 @@ class PlatformMiddleware:
         limit = 6 * 1024 * 1024 if path.endswith("/attachments") else 32 * 1024
         if scope["method"] in {"POST", "PUT"} and path.startswith("/api/v1/projects/"):
             segments = path.split("/")
-            if (len(segments) in {6, 7} and segments[5] == "sites") or (
-                scope["method"] == "POST" and len(segments) == 6 and segments[5] == "site-uploads"
-            ):
+            if len(segments) in {7, 8} and segments[5] == "sites" and segments[-1] == "files":
+                limit = MAX_FILES_BODY
+            elif len(segments) in {6, 7} and segments[5] == "sites":
                 limit = MAX_ARCHIVE + 64 * 1024
+        if path == "/mcp" and scope["method"] == "POST":
+            limit = MAX_FILES_BODY
 
         async def limited_receive():
             nonlocal received
