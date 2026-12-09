@@ -70,6 +70,7 @@ class UserCreate(Wire):
 class Login(Wire):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=128)
+    link_keycloak: bool = False
 
 
 class Activate(Wire):

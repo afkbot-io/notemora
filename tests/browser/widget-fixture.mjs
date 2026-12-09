@@ -15,6 +15,7 @@ async function mockService(
     dashboard = false,
     twoComments = false,
     guest = false,
+    keycloakEnabled = false,
   },
 ) {
   const headers = {
@@ -140,6 +141,9 @@ async function mockService(
         </script>`,
       });
     }
+    if (url.pathname === "/api/auth/keycloak") {
+      return route.fulfill({ json: { enabled: keycloakEnabled } });
+    }
     if (url.pathname === "/api/auth/exchange") {
       const body = request.postDataJSON();
       expect(body).toMatchObject({
@@ -222,13 +226,20 @@ export async function openWidget(
     belowFold = false,
     signIn = true,
     cabinet = false,
+    keycloakEnabled = false,
     embedded = false,
     pageUrl = origin,
     twoComments = false,
     guest = false,
   } = {},
 ) {
-  await mockService(context, { existing, cabinet, twoComments, guest });
+  await mockService(context, {
+    existing,
+    cabinet,
+    twoComments,
+    guest,
+    keycloakEnabled,
+  });
   await context.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/frame-host") {
