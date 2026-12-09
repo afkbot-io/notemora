@@ -318,3 +318,53 @@ def test_sandbox_embeds_private_fonts_in_authorized_styles(sandbox_api, project)
     with TestClient(app, base_url=ORIGIN) as outsider:
         assert outsider.get(assets + "assets/css/app.css").status_code == 401
         assert outsider.get(assets + "fonts/icons.ttf").status_code == 401
+
+
+def test_invited_project_member_lists_and_opens_site_with_widget(sandbox_api, project):
+    admin, app = sandbox_api
+    site = publish(admin, project).json()
+    other_project = admin.post(
+        "/api/projects", json={"name": "Закрытый проект", "origins": []}
+    ).json()
+    other_site = publish(admin, other_project).json()
+    invitation = admin.post(
+        "/api/users",
+        json={"email": "reviewer@example.test", "name": "Участник", "projectId": project["id"]},
+    )
+    assert invitation.status_code == 201
+    with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as member:
+        activation = member.post(
+            "/api/auth/activate",
+            json={"token": invitation.json()["activationToken"], "password": PASSWORD},
+        )
+        assert activation.status_code == 200
+        assert activation.json()["user"]["owner"] is False
+        member.headers["X-CSRF-Token"] = activation.json()["csrfToken"]
+        assert member.get("/api/projects").json() == [{**project, "role": "member"}]
+        path = f"/api/v1/projects/{project['id']}/sites"
+        rows = member.get(path)
+        assert rows.status_code == 200
+        assert [(row["id"], row["url"]) for row in rows.json()] == [(site["id"], site["url"])]
+        frame, assets, _ = open_site(member, site)
+        assert member.get(frame, headers=ACCEPT).status_code == 200
+        assert member.get(assets + "assets/app.js", headers={"Origin": "null"}).status_code == 200
+        rights = widget(member, assets)
+        assert member.get(f"/api/v1/projects/{project['id']}/threads", headers=rights).is_success
+        assert publish(member, project).status_code == 403
+        assert member.get(f"/api/v1/projects/{other_project['id']}/sites").status_code == 404
+        assert (
+            member.post(
+                "/api/site-access/sandbox", json={"siteId": other_site["id"], "target": "/"}
+            ).status_code
+            == 404
+        )
+
+
+def test_invite_to_missing_project_creates_no_account(api):
+    admin, _ = api
+    invite = {"email": "reviewer@example.test", "name": "Участник"}
+    rejected = admin.post(
+        "/api/users", json={**invite, "projectId": "00000000-0000-0000-0000-000000000000"}
+    )
+    assert rejected.status_code == 404
+    assert admin.post("/api/users", json=invite).status_code == 201

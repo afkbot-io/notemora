@@ -122,7 +122,12 @@ export function Sites({
     }
   }
 
-  if (!project) return <Empty title="Нет проектов" />;
+  if (!project)
+    return (
+      <Empty title="Нет доступных проектов">
+        Здесь появятся сайты проектов, к которым у вас есть доступ.
+      </Empty>
+    );
 
   return (
     <>
