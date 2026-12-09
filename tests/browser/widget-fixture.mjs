@@ -9,7 +9,13 @@ export const service = "https://review.example.test";
 
 async function mockService(
   context,
-  { existing = false, cabinet = false, dashboard = false, twoComments = false },
+  {
+    existing = false,
+    cabinet = false,
+    dashboard = false,
+    twoComments = false,
+    keycloakEnabled = false,
+  },
 ) {
   const headers = {
     "Access-Control-Allow-Origin": origin,
@@ -133,6 +139,9 @@ async function mockService(
         </script>`,
       });
     }
+    if (url.pathname === "/api/auth/keycloak") {
+      return route.fulfill({ json: { enabled: keycloakEnabled } });
+    }
     if (url.pathname === "/api/auth/exchange") {
       const body = request.postDataJSON();
       expect(body).toMatchObject({
@@ -214,12 +223,18 @@ export async function openWidget(
     belowFold = false,
     signIn = true,
     cabinet = false,
+    keycloakEnabled = false,
     embedded = false,
     pageUrl = origin,
     twoComments = false,
   } = {},
 ) {
-  await mockService(context, { existing, cabinet, twoComments });
+  await mockService(context, {
+    existing,
+    cabinet,
+    twoComments,
+    keycloakEnabled,
+  });
   await context.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/frame-host") {
