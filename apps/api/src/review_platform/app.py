@@ -13,7 +13,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
-from . import auth_routes, project_routes, review_routes, site_routes
+from . import auth_routes, keycloak_routes, project_routes, review_routes, site_routes
 from .config import Settings
 from .models import ProjectOrigin
 from .remote_mcp import RemoteMcp, remote_mcp_lifespan
@@ -192,6 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(PlatformMiddleware, engine=engine, settings=settings)
     app.add_middleware(site_routes.SiteSandboxMiddleware, engine=engine, settings=settings)
     app.include_router(auth_routes.router)
+    app.include_router(keycloak_routes.router)
     app.include_router(project_routes.router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)

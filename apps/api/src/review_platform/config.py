@@ -2,8 +2,10 @@
 
 from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .keycloak import validate_config
 
 
 class Settings(BaseSettings):
@@ -22,6 +24,9 @@ class Settings(BaseSettings):
     s3_region: str = ""
     cookie_name: str = "notemora_session"
     site_origin: str = ""
+    keycloak_issuer: str = ""
+    keycloak_client_id: str = ""
+    keycloak_client_secret: SecretStr = SecretStr("")
 
     @property
     def session_cookie_name(self) -> str:
@@ -37,4 +42,10 @@ class Settings(BaseSettings):
             raise ValueError("Production требует HTTPS web_origin и cookie_secure=true")
         if self.web_origin.endswith("/"):
             raise ValueError("web_origin задаётся без завершающего слеша")
+        validate_config(
+            self.keycloak_issuer,
+            self.keycloak_client_id,
+            self.keycloak_client_secret.get_secret_value(),
+            self.environment == "production",
+        )
         return self
