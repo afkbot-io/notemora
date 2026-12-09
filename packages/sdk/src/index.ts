@@ -1,8 +1,10 @@
 import styles from "./widget.css?inline";
 import {
   anchorFor,
-  anchorTarget,
+  elementAt,
   locate,
+  renderedChildren,
+  renderedParent,
   safePageUrl,
   visibleRect,
 } from "./anchors";
@@ -161,6 +163,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let highlightFrame = 0;
   let pointerPoint: { x: number; y: number } | undefined;
   let focusedTarget: Element | undefined;
+  let navigatedTarget: Element | undefined;
   let reveal: { key: string; pageKey: string; keyboard: boolean } | undefined;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
   let pageKey = context().pageKey;
@@ -527,21 +530,65 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       highlightFrame = requestAnimationFrame(drawHighlight);
   }
   function clearPointer() {
-    if (!pointerPoint && !focusedTarget) return;
+    if (!pointerPoint && !focusedTarget && !navigatedTarget) return;
     pointerPoint = undefined;
     focusedTarget = undefined;
+    navigatedTarget = undefined;
     queueHighlight();
+  }
+  function movePicker(x: number, y: number) {
+    if (pointerPoint?.x === x && pointerPoint.y === y) return;
+    pointerPoint = { x, y };
+    focusedTarget = undefined;
+    navigatedTarget = undefined;
+    queueHighlight();
+  }
+  function pickBase() {
+    const node = pointerPoint
+      ? elementAt(pointerPoint.x, pointerPoint.y)
+      : focusedTarget;
+    return node?.isConnected && node !== host ? node : null;
+  }
+  function pickTarget() {
+    return navigatedTarget?.isConnected ? navigatedTarget : pickBase();
+  }
+  function navigatePicker(key: string) {
+    const base = pickBase();
+    const current = pickTarget() ?? document.body;
+    if (key === "ArrowUp") {
+      for (
+        let parent = renderedParent(current);
+        parent;
+        parent = renderedParent(parent)
+      )
+        if (visibleRect(parent)) return parent;
+    } else if (key === "ArrowDown") {
+      for (let child = base; child; child = renderedParent(child))
+        if (renderedParent(child) === current && visibleRect(child))
+          return child;
+      return renderedChildren(current).find(visibleRect);
+    } else {
+      const parent = renderedParent(current);
+      if (!parent) return;
+      const siblings = renderedChildren(parent);
+      const step = key === "ArrowLeft" ? -1 : 1;
+      for (
+        let index = siblings.indexOf(current) + step;
+        index >= 0 && index < siblings.length;
+        index += step
+      ) {
+        const sibling = siblings[index];
+        if (sibling && visibleRect(sibling)) return sibling;
+      }
+    }
   }
   function drawHighlight() {
     if (highlightFrame) cancelAnimationFrame(highlightFrame);
     highlightFrame = 0;
     if (!enabled || !active || !session) return highlighter.hide();
     if (picking) {
-      const hit = pointerPoint
-        ? document.elementFromPoint(pointerPoint.x, pointerPoint.y)
-        : focusedTarget;
-      if (hit && !hit.closest("[data-review-widget]"))
-        return highlighter.show(anchorTarget(hit), "pick");
+      const target = pickTarget();
+      if (target) return highlighter.show(target, "pick");
     } else if (selected && selected.context.pageKey === context().pageKey) {
       const node = locate(selected.anchor);
       if (node) return highlighter.show(node, reveal ? "reveal" : "selected");
@@ -550,9 +597,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   }
   function pointerMove(event: PointerEvent) {
     if (!enabled || !picking || busy || inside(event)) return clearPointer();
-    pointerPoint = { x: event.clientX, y: event.clientY };
-    focusedTarget = undefined;
-    queueHighlight();
+    movePicker(event.clientX, event.clientY);
   }
   function focusTarget(event: FocusEvent) {
     if (
@@ -562,8 +607,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       !(event.target instanceof Element)
     )
       return;
-    focusedTarget = event.target;
+    focusedTarget =
+      event.composedPath().find((node) => node instanceof Element) ??
+      event.target;
     pointerPoint = undefined;
+    navigatedTarget = undefined;
     queueHighlight();
   }
   function pointerOut(event: PointerEvent) {
@@ -601,7 +649,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     geometry.replaceChildren();
     positionToolbar();
     drawHighlight();
-    if (!enabled || !active || !session) return;
+    if (!enabled || !active || !session || picking) return;
     const pageKey = context().pageKey;
     for (const thread of live().filter(
       (thread) => thread.context.pageKey === pageKey,
@@ -660,6 +708,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     )
       cancelReveal();
     if (!picking) clearPointer();
+    geometry.hidden = picking;
     host.hidden = !enabled;
     if (!enabled) {
       ui.replaceChildren();
@@ -741,7 +790,13 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     }
     if (options.toolbar !== false) ui.append(toolbar);
     if (picking)
-      ui.append(element("div", "Нажмите на блок · Esc — отмена", "pick-hint"));
+      ui.append(
+        element(
+          "div",
+          "Нажмите на элемент · ↑ родитель · ↓ дочерний · Esc отмена",
+          "pick-hint",
+        ),
+      );
     if (panel && !picking) {
       const pane = element("section", "", "panel");
       pane.setAttribute("role", "dialog");
@@ -1085,6 +1140,35 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   function inside(event: Event) {
     return event.composedPath().includes(host);
   }
+  function chooseTarget(node: Element, point?: { x: number; y: number }) {
+    if (!visibleRect(node)) return;
+    const rect = node.getBoundingClientRect();
+    const atPointer =
+      point &&
+      point.x >= rect.left &&
+      point.x <= rect.right &&
+      point.y >= rect.top &&
+      point.y <= rect.bottom;
+    const anchor = anchorFor(
+      node,
+      atPointer ? point.x : rect.left + rect.width / 2,
+      atPointer ? point.y : rect.top + rect.height / 2,
+    );
+    if (!anchor) {
+      picking = false;
+      panel = true;
+      error = "Не удалось привязать комментарий к этому элементу";
+      render();
+      return;
+    }
+    const page = context();
+    const existing = live().find(
+      (thread) =>
+        thread.context.pageKey === page.pageKey &&
+        thread.anchor.key === anchor.key,
+    );
+    choose({ anchor, context: page, threadId: existing?.id });
+  }
   function captureEvent(event: Event) {
     if (!enabled || inside(event)) return;
     if (reveal && event.type === "pointerdown") {
@@ -1102,11 +1186,9 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     event.stopImmediatePropagation();
     if (event.type === "pointercancel" || event.type === "touchcancel")
       return clearPointer();
-    if (event.type === "pointerdown" && event instanceof MouseEvent) {
-      pointerPoint = { x: event.clientX, y: event.clientY };
-      focusedTarget = undefined;
-      queueHighlight();
-    }
+    if (event instanceof MouseEvent && event.button !== 0) return;
+    if (event.type === "pointerdown" && event instanceof MouseEvent)
+      movePicker(event.clientX, event.clientY);
     let point: { clientX: number; clientY: number } | undefined;
     if (
       event instanceof MouseEvent &&
@@ -1119,30 +1201,18 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       event.type === "touchend"
     )
       point = event.changedTouches[0];
-    if (point && event.target instanceof Element) {
-      const keyboardClick =
-        event.type === "click" &&
-        event instanceof MouseEvent &&
-        event.detail === 0;
-      const target = keyboardClick
-        ? event.target
-        : document.elementFromPoint(point.clientX, point.clientY);
-      if (!target || target.closest("[data-review-widget]")) return;
-      swallowClickUntil = performance.now() + 700;
-      const rect = anchorTarget(target).getBoundingClientRect();
-      const anchor = anchorFor(
-        target,
-        keyboardClick ? rect.left + rect.width / 2 : point.clientX,
-        keyboardClick ? rect.top + rect.height / 2 : point.clientY,
-      );
-      const page = context();
-      const existing = live().find(
-        (thread) =>
-          thread.context.pageKey === page.pageKey &&
-          thread.anchor.key === anchor.key,
-      );
-      choose({ anchor, context: page, threadId: existing?.id });
-    }
+    if (!point) return;
+    const keyboardClick =
+      event.type === "click" &&
+      event instanceof MouseEvent &&
+      event.detail === 0;
+    if (!keyboardClick) movePicker(point.clientX, point.clientY);
+    const target =
+      pickTarget() ??
+      (keyboardClick && event.target instanceof Element ? event.target : null);
+    if (!target) return;
+    if (event.type !== "click") swallowClickUntil = performance.now() + 700;
+    chooseTarget(target, keyboardClick ? undefined : pointerPoint);
   }
   function keyboard(event: KeyboardEvent) {
     if (!enabled || event.defaultPrevented) return;
@@ -1163,6 +1233,26 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         panel = true;
       } else panel = false;
       render();
+      return;
+    }
+    if (picking && !busy && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (
+        ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        navigatedTarget = navigatePicker(event.key) ?? navigatedTarget;
+        queueHighlight();
+        return;
+      }
+      if (event.key === "Enter") {
+        const target = pickTarget();
+        if (!target) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        chooseTarget(target, pointerPoint);
+        return;
+      }
     }
     if (
       !editing &&

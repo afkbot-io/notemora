@@ -1,10 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { expectAligned } from "./widget-fixture.mjs";
 
 const origin = "https://review.example.test";
 const siteId = "11111111-2222-4333-8444-555555555555";
 const pagePath = `/sites/${siteId}/guide?mode=demo#intro`;
 const frameUrl = `${origin}/guide?mode=demo&__notemora_view=fixture#intro`;
+const siteCors = { "access-control-allow-origin": "null" };
 
 async function mockSite(context, denied = false) {
   await context.route(`${origin}/**`, async (route) => {
@@ -41,10 +43,78 @@ async function mockSite(context, denied = false) {
     if (path === "/guide")
       return route.fulfill({
         contentType: "text/html; charset=utf-8",
-        body: `<!doctype html><meta charset="utf-8"><h1>Руководство</h1><script>
+        body: `<!doctype html><meta charset="utf-8"><h1>Руководство</h1>
+        <article data-review-id="test-card" data-review-label="Карточка анализа"
+          style="width:450px;padding:24px;border:1px solid">
+          <h2>Анализ крови</h2><p>Результат за <strong>1 день</strong></p>
+        </article><script>
           parent.postMessage({type:"notemora:site-route",path:"/guide?mode=demo#intro"},"${origin}");
+        </script>
+        <script type="module">
+          import {initReview} from "/__notemora/sdk/review.js";
+          initReview({serviceUrl:"${origin}",projectId:"fixture-project",surface:"site",
+            siteSessionPath:"/__notemora/widget",screenshots:false});
         </script>`,
       });
+    if (path.startsWith("/__notemora/sdk/") && path.endsWith(".js"))
+      return route.fulfill({
+        headers: siteCors,
+        contentType: "text/javascript",
+        path: fileURLToPath(
+          new URL(
+            `../../packages/sdk/dist/${path.split("/").pop()}`,
+            import.meta.url,
+          ),
+        ),
+      });
+    if (path === "/__notemora/widget")
+      return route.fulfill({
+        headers: { ...siteCors, "access-control-allow-credentials": "true" },
+        json: {
+          accessToken: "fixture-widget",
+          expiresAt: new Date(Date.now() + 3600000).toISOString(),
+          user: { id: "fixture", name: "Участник" },
+        },
+      });
+    if (path.endsWith("/threads")) {
+      if (route.request().method() === "OPTIONS")
+        return route.fulfill({
+          status: 204,
+          headers: {
+            ...siteCors,
+            "access-control-allow-methods": "GET, POST",
+            "access-control-allow-headers": "authorization, content-type",
+          },
+        });
+      if (route.request().method() === "POST") {
+        const { anchor, body, context } = route.request().postDataJSON();
+        return route.fulfill({
+          status: 201,
+          headers: siteCors,
+          json: {
+            id: "fixture-thread",
+            anchor,
+            context,
+            comments: [
+              {
+                id: "fixture-comment",
+                body,
+                author: { id: "fixture", name: "Участник" },
+                createdAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 86400000).toISOString(),
+                canDelete: true,
+                captureState: "none",
+                attachments: [],
+              },
+            ],
+          },
+        });
+      }
+      return route.fulfill({
+        headers: siteCors,
+        json: { threads: [], nextCursor: null },
+      });
+    }
     const asset = path.startsWith("/assets/") ? path.slice(1) : "index.html";
     return route.fulfill({
       path: fileURLToPath(
@@ -70,6 +140,44 @@ test("сайт открывается сразу по ссылке с маршр
     0,
   );
   await expect(page).toHaveURL(origin + pagePath);
+});
+
+test("комментарий в sandbox привязан к вложенному элементу карточки", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context);
+  await page.goto(origin + pagePath);
+  const frame = page.frameLocator("iframe");
+  const widget = frame.locator("[data-review-widget]");
+  const target = frame.locator("article strong");
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget.getByRole("button", { name: /Выбрать блок/ }).click();
+  await target.hover();
+  await expectAligned(widget.locator('[data-review-highlight="pick"]'), target);
+  await target.click();
+  await expectAligned(
+    widget.locator('[data-review-highlight="selected"]'),
+    target,
+  );
+  const body = "Уточнить срок готовности";
+  await widget.getByRole("textbox", { name: "Комментарий" }).fill(body);
+  const submitted = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && request.url().endsWith("/threads"),
+  );
+  await widget.getByRole("button", { name: "Отправить" }).click();
+  const payload = (await submitted).postDataJSON();
+  expect(payload).toMatchObject({
+    body,
+    anchor: {
+      key: '[data-review-id="test-card"] > p > strong',
+      selector: '[data-review-id="test-card"] > p > strong',
+      label: "<strong>",
+    },
+    context: { surface: "site" },
+  });
+  await expect(widget.getByText(body, { exact: true })).toBeVisible();
 });
 
 test("без доступа показывает отказ и не открывает фрейм", async ({
