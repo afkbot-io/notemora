@@ -105,8 +105,26 @@ def response_json(client: httpx.Client, method: str, url: str, **kwargs):
     return result
 
 
+class ServiceAccessDenied(ValueError):
+    """В токене отсутствует право входа в этот сервис."""
+
+
+def require_service_role(claims: dict, role: str) -> None:
+    if role:
+        roles = claims.get("service_roles")
+        if not isinstance(roles, list) or role not in roles:
+            raise ServiceAccessDenied("В Keycloak не назначен доступ к Notemora")
+
+
 def subject_for_code(
-    issuer: str, client_id: str, secret: str, origin: str, code: str, nonce: str, verifier: str
+    issuer: str,
+    client_id: str,
+    secret: str,
+    origin: str,
+    code: str,
+    nonce: str,
+    verifier: str,
+    access_role: str = "",
 ) -> str:
     with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
         endpoint = issuer + "/protocol/openid-connect/"
@@ -165,4 +183,5 @@ def subject_for_code(
         )
     ):
         raise ValueError("ID token Keycloak не соответствует запросу")
+    require_service_role(claims, access_role)
     return subject

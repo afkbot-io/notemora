@@ -14,6 +14,7 @@ from .auth import db_session, digest
 from .config import Settings
 from .keycloak import (
     FLOW_SECONDS,
+    ServiceAccessDenied,
     authorization_url,
     local_target,
     random_token,
@@ -145,7 +146,11 @@ def callback(
             code,
             flow.nonce,
             flow.verifier,
+            settings.keycloak_access_role,
         )
+    except ServiceAccessDenied:
+        response.headers["location"] = with_status(target, "denied")
+        return response
     except (httpx.HTTPError, jwt.PyJWTError, ValueError):
         return response
     binding = db.get(KeycloakBinding, (settings.keycloak_issuer, subject))

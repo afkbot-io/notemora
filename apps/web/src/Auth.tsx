@@ -82,6 +82,11 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
             паролю.
           </Notice>
         )}
+        {keycloakStatus === "denied" && !activating && (
+          <Notice>
+            Для этого аккаунта в Keycloak не выдан доступ к Notemora.
+          </Notice>
+        )}
         <form onSubmit={submit}>
           {!activating && (
             <label>

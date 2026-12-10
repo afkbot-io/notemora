@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     keycloak_issuer: str = ""
     keycloak_client_id: str = ""
     keycloak_client_secret: SecretStr = SecretStr("")
+    keycloak_access_role: str = ""
 
     @property
     def session_cookie_name(self) -> str:
@@ -48,4 +49,6 @@ class Settings(BaseSettings):
             self.keycloak_client_secret.get_secret_value(),
             self.environment == "production",
         )
+        if self.keycloak_access_role and not self.keycloak_issuer:
+            raise ValueError("Роль Keycloak требует настроенного клиента")
         return self
