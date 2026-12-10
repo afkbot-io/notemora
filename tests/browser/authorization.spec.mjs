@@ -76,18 +76,12 @@ test("показывает один способ входа и сохраняе�
     keycloakEnabled: true,
   });
   await panel.getByRole("button", { name: "Войти", exact: true }).click();
-  const button = page.getByRole("button", { name: "Войти через Keycloak" });
-  await expect(button).toBeVisible();
+  const link = page.getByRole("link", { name: "Войти через Keycloak" });
+  await expect(link).toBeVisible();
   await expect(page.getByLabel("Пароль", { exact: true })).toHaveCount(0);
   const target = new URL(page.url());
-  const request = page.waitForRequest(
-    (value) => new URL(value.url()).pathname === "/api/auth/keycloak/login",
-  );
-  await page.route(service + "/api/auth/keycloak/login?*", (route) =>
-    route.fulfill({ status: 204 }),
-  );
-  await button.click();
-  const url = new URL((await request).url());
+  const url = new URL(await link.getAttribute("href"), service);
+  expect(url.pathname).toBe("/api/auth/keycloak/login");
   expect(url.searchParams.get("returnTo")).toBe(
     target.pathname + target.search + target.hash,
   );

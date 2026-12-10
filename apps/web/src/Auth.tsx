@@ -144,16 +144,17 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
           keycloak === null &&
           (error ? <Notice>{error}</Notice> : <p role="status">Загрузка…</p>)}
         {keycloak && !activating && !linking && (
-          <form action="/api/auth/keycloak/login" method="get">
-            <input
-              type="hidden"
-              name="returnTo"
-              value={target.pathname + target.search + target.hash}
-            />
-            <button type="submit" className="primary full">
-              Войти через Keycloak
-            </button>
-          </form>
+          <a
+            className="action-link primary full"
+            href={
+              "/api/auth/keycloak/login?" +
+              new URLSearchParams({
+                returnTo: target.pathname + target.search + target.hash,
+              })
+            }
+          >
+            Войти через Keycloak
+          </a>
         )}
         {activating && <p className="auth-help">От 12 символов.</p>}
         {activating && !activation.current && (
