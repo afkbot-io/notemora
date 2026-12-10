@@ -3,13 +3,16 @@ import type { FormEvent } from "react";
 import { z } from "zod";
 import {
   attachmentSchema,
+  canManageProject,
   date,
   message,
+  projectMemberSchema,
   request,
   siteSchema,
   threadSchema,
 } from "./api";
-import type { CommentMark, Project, Site, Thread } from "./api";
+import type { CommentMark, Project, ProjectMember, Site, Thread } from "./api";
+import { sourceName, ThreadGroups } from "./ThreadGroups";
 import { Empty, Notice } from "./ui";
 
 /** Ссылка Storybook восстанавливает только безопасный id истории, без исходных query-параметров. */
@@ -36,9 +39,13 @@ function sourceLink(thread: Thread) {
 export function Screenshot({
   projectId,
   id,
+  width,
+  height,
 }: {
   projectId: string;
   id: string;
+  width: number;
+  height: number;
 }) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
@@ -71,7 +78,14 @@ export function Screenshot({
     <Notice>{error}</Notice>
   ) : src ? (
     <a href={src} target="_blank" rel="noreferrer" className="screenshot">
-      <img src={src} alt="Прикреплённый снимок интерфейса" />
+      <img
+        src={src}
+        alt="Прикреплённый снимок интерфейса"
+        width={width}
+        height={height}
+        loading="lazy"
+        decoding="async"
+      />
     </a>
   ) : (
     <p className="muted" role="status">
@@ -89,27 +103,48 @@ export function Discussions({
   openProjects: () => void;
   initialSite?: Site;
 }) {
-  const [projectId, setProjectId] = useState(initialSite?.projectId ?? "");
-  const [surface, setSurface] = useState(initialSite ? "site" : "");
-  const [siteId, setSiteId] = useState(initialSite?.id ?? "");
+  const [filters] = useState(() => new URLSearchParams(location.search));
+  const [projectId, setProjectId] = useState(
+    initialSite?.projectId ?? filters.get("project") ?? "",
+  );
+  const [surface, setSurface] = useState(
+    initialSite
+      ? "site"
+      : (z.enum(["app", "storybook", "site"]).safeParse(filters.get("source"))
+          .data ?? ""),
+  );
+  const [siteId, setSiteId] = useState(
+    initialSite?.id ?? z.uuid().safeParse(filters.get("site")).data ?? "",
+  );
   const [siteRows, setSiteRows] = useState<Site[]>(
     initialSite ? [initialSite] : [],
   );
   const [siteError, setSiteError] = useState("");
   const [search, setSearch] = useState("");
+  const [assignee, setAssignee] = useState(
+    z
+      .union([z.uuid(), z.literal("me"), z.literal("unassigned")])
+      .safeParse(filters.get("assignee")).data ?? "",
+  );
+  const [roster, setRoster] = useState<{
+    projectId: string;
+    members: ProjectMember[];
+  }>();
+  const [rosterError, setRosterError] = useState("");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const pagesLoaded = useRef(1);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [pending, setPending] = useState<"reply" | "mark" | "remove" | null>(
-    null,
-  );
+  const [pending, setPending] = useState<
+    "reply" | "mark" | "remove" | "assign" | null
+  >(null);
   const busy = pending !== null;
   const [confirm, setConfirm] = useState("");
   const [replyTarget, setReplyTarget] = useState("");
   const replyInput = useRef<HTMLTextAreaElement>(null);
+  const detailTitle = useRef<HTMLHeadingElement>(null);
   const drafts = useRef(
     new Map<
       string,
@@ -130,8 +165,52 @@ export function Discussions({
   const actualId = projects.some((p) => p.id === projectId)
     ? projectId
     : (projects[0]?.id ?? "");
+  const role = projects.find((project) => project.id === actualId)?.role;
+  const canAssign = role !== undefined && canManageProject(role);
+  const candidates = roster?.projectId === actualId ? roster.members : [];
   useEffect(() => {
-    if (!actualId || surface !== "site") return;
+    if (!actualId || location.pathname !== "/") return;
+    const url = new URL(location.href);
+    const current = url.href;
+    const values = {
+      project: projectId === actualId ? projectId : "",
+      source: surface,
+      site: surface === "site" ? siteId : "",
+      assignee: canAssign ? assignee : "",
+    };
+    for (const [key, value] of Object.entries(values)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    if (url.href !== current) history.replaceState(history.state, "", url);
+  }, [actualId, projectId, surface, siteId, canAssign, assignee]);
+  useEffect(() => {
+    if (!actualId || !canAssign) return;
+    const controller = new AbortController();
+    setRosterError("");
+    void request(
+      `/projects/${actualId}/members`,
+      z.array(projectMemberSchema),
+      {
+        signal: controller.signal,
+      },
+    )
+      .then((members) => {
+        if (!controller.signal.aborted)
+          setRoster({
+            projectId: actualId,
+            members: members.filter(
+              (member) => member.active && canManageProject(member.role),
+            ),
+          });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setRosterError(message(error));
+      });
+    return () => controller.abort();
+  }, [actualId, canAssign]);
+  useEffect(() => {
+    if (!actualId) return;
     const controller = new AbortController();
     void request(
       `/v1/projects/${actualId}/sites?include_expired=true`,
@@ -150,18 +229,12 @@ export function Discussions({
         if (!controller.signal.aborted) setSiteError(message(error));
       });
     return () => controller.abort();
-  }, [actualId, surface]);
-  const sourceName = (value: Thread) => {
-    if (value.context.surface === "storybook") return "Storybook";
-    if (value.context.surface === "site")
-      return (
-        siteRows.find((site) => site.id === value.context.siteId)?.name ??
-        value.context.siteName ??
-        "Сайт"
-      );
-    return "Приложение";
-  };
+  }, [actualId]);
+  const sitesById = new Map(siteRows.map((site) => [site.id, site]));
   const thread = threads.find((value) => value.id === selected);
+  const linkedSite = thread?.context.siteId
+    ? sitesById.get(thread.context.siteId)
+    : undefined;
   const comments = thread?.comments ?? [];
   const replyTo = comments.find((comment) => comment.id === replyTarget);
   const key = `${actualId}:${selected}:${replyTo?.id ?? ""}`;
@@ -205,6 +278,7 @@ export function Discussions({
           const query = new URLSearchParams({ search });
           if (surface) query.set("surface", surface);
           if (surface === "site" && siteId) query.set("siteId", siteId);
+          if (assignee && canAssign) query.set("assignee", assignee);
           if (cursor) query.set("cursor", cursor);
           const data = await request(
             `/v1/projects/${actualId}/threads?${query}`,
@@ -240,7 +314,7 @@ export function Discussions({
           setLoading(false);
       }
     },
-    [actualId, search, surface, siteId],
+    [actualId, search, surface, siteId, assignee, canAssign],
   );
   useEffect(() => {
     const controller = new AbortController();
@@ -361,6 +435,32 @@ export function Discussions({
       setPending(null);
     }
   }
+  async function assign(userId: string) {
+    if (!thread || busy) return;
+    setPending("assign");
+    setError("");
+    ++latestRequest.current;
+    setLoading(false);
+    try {
+      const current = await request(
+        `/v1/projects/${actualId}/threads/${thread.id}/assignee`,
+        threadSchema,
+        {
+          method: "PATCH",
+          body: { assigneeId: userId || null },
+        },
+      );
+      if (assignee) await load();
+      else
+        setThreads((values) =>
+          values.map((value) => (value.id === current.id ? current : value)),
+        );
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setPending(null);
+    }
+  }
   if (!projects.length)
     return (
       <Empty title="Нет проектов">
@@ -382,6 +482,7 @@ export function Discussions({
             setProjectId(event.target.value);
             setSiteId("");
             setSiteRows([]);
+            setAssignee("");
             setSelected("");
             setReplyTarget("");
           }}
@@ -423,6 +524,23 @@ export function Discussions({
             ))}
           </select>
         )}
+        {canAssign && (
+          <select
+            aria-label="Фильтр по ответственному"
+            value={assignee}
+            disabled={busy}
+            onChange={(event) => setAssignee(event.target.value)}
+          >
+            <option value="">Все ответственные</option>
+            <option value="me">Назначено мне</option>
+            <option value="unassigned">Без ответственного</option>
+            {candidates.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
+              </option>
+            ))}
+          </select>
+        )}
         <input
           aria-label="Поиск обсуждений"
           disabled={busy}
@@ -445,33 +563,24 @@ export function Discussions({
       >
         <section className="thread-list" aria-label="Обсуждения">
           {threads.length ? (
-            threads.map((value) => (
-              <button
-                key={value.id}
-                className={
-                  value.id === selected ? "thread-row selected" : "thread-row"
-                }
-                disabled={busy}
-                onClick={() => {
-                  setSelected(value.id);
-                  setReplyTarget("");
-                }}
-              >
-                <div className="thread-row-top">
-                  <span className="badge">{sourceName(value)}</span>
-                  <span>{value.comments.length}</span>
-                </div>
-                <strong>{value.context.pageTitle}</strong>
-                <p>{value.comments[0]?.body}</p>
-                <span className="muted small">{value.anchor.label}</span>
-              </button>
-            ))
+            <ThreadGroups
+              threads={threads}
+              sites={sitesById}
+              selected={selected}
+              busy={busy}
+              select={(id) => {
+                setSelected(id);
+                setReplyTarget("");
+                if (matchMedia("(max-width: 800px)").matches)
+                  requestAnimationFrame(() => detailTitle.current?.focus());
+              }}
+            />
           ) : (
             <Empty
               title={
                 loading
                   ? "Загрузка…"
-                  : search
+                  : search || assignee || surface
                     ? "Ничего не найдено"
                     : "Нет обсуждений"
               }
@@ -491,13 +600,50 @@ export function Discussions({
           {thread ? (
             <>
               <header className="detail-header">
-                <span className="badge">{sourceName(thread)}</span>
-                <h2>{thread.context.pageTitle}</h2>
-                <p>{thread.anchor.label}</p>
-                <code>{thread.anchor.selector}</code>
+                <p className="thread-location">
+                  {sourceName(thread, sitesById)} / {thread.context.pageTitle}
+                </p>
+                <h2 ref={detailTitle} tabIndex={-1}>
+                  {thread.anchor.label}
+                </h2>
+                {canAssign && roster?.projectId === actualId ? (
+                  <div className="thread-assignee">
+                    <label htmlFor="thread-assignee">Ответственный</label>
+                    <select
+                      id="thread-assignee"
+                      value={thread.assignee?.id ?? ""}
+                      disabled={busy}
+                      onChange={(event) => void assign(event.target.value)}
+                    >
+                      <option value="">Без ответственного</option>
+                      {thread.assignee &&
+                        !candidates.some(
+                          ({ id }) => id === thread.assignee?.id,
+                        ) && (
+                          <option value={thread.assignee.id} disabled>
+                            {thread.assignee.name}
+                          </option>
+                        )}
+                      {candidates.map((person) => (
+                        <option key={person.id} value={person.id}>
+                          {person.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  thread.assignee && (
+                    <p className="thread-location">
+                      Ответственный · {thread.assignee.name}
+                    </p>
+                  )
+                )}
+                {canAssign && rosterError && <Notice>{rosterError}</Notice>}
                 <div className="detail-meta">
-                  <span>Сборка: {thread.context.build || "Не указана"}</span>
-                  {thread.context.url && (
+                  {thread.context.build && (
+                    <span>Сборка {thread.context.build}</span>
+                  )}
+                  {thread.context.url && linkedSite?.url !== null && (
                     <a
                       href={sourceLink(thread)}
                       target="_blank"
@@ -507,6 +653,10 @@ export function Discussions({
                     </a>
                   )}
                 </div>
+                <details className="thread-anchor">
+                  <summary>Привязка элемента</summary>
+                  <code>{thread.anchor.selector}</code>
+                </details>
               </header>
               <div className="messages">
                 {orderedComments.map((comment) => (
@@ -530,15 +680,16 @@ export function Discussions({
                         key={item.id}
                         projectId={actualId}
                         id={item.id}
+                        width={item.width}
+                        height={item.height}
                       />
                     ))}
-                    {!comment.attachments.length && (
-                      <span className="muted small">
-                        {comment.captureState === "failed"
-                          ? "Автоматический снимок не получен"
-                          : "Без нового снимка"}
-                      </span>
-                    )}
+                    {!comment.attachments.length &&
+                      comment.captureState === "failed" && (
+                        <span className="muted small">
+                          Автоматический снимок не получен
+                        </span>
+                      )}
                     <div className="comment-actions">
                       {(
                         [

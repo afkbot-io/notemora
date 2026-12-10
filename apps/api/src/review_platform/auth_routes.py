@@ -23,6 +23,7 @@ from .auth import (
     secret,
     user_json,
 )
+from .keycloak_routes import link_after_password
 from .models import AuthorizationCode, Credential, Invitation, LoginAttempt, ProjectOrigin, User
 from .roles import can_manage_project
 from .schemas import Activate, Authorize, Exchange, Login, TokenCreate
@@ -107,6 +108,8 @@ def login(body: Login, request: Request, response: Response, db: Session = Depen
         db.commit()
         raise HTTPException(401, "Неверный email или пароль")
     attempt.failures = 0
+    if body.link_keycloak:
+        link_after_password(request, response, db, user)
     return session_response(request, response, db, user)
 
 

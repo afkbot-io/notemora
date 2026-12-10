@@ -17,6 +17,7 @@ dependencies = [
   "boto3>=1.36,<2",
   "httpx>=0.28,<1",
   "mcp>=1.12,<2",
+  "pyjwt[crypto]>=2.12,<3",
 ]
 
 [project.scripts]
