@@ -46,12 +46,22 @@ export function SiteReviews({
       offset: String(offset),
     });
     if (siteId) query.set("siteId", siteId);
-    void request(base + "?" + query, pageSchema, { signal: controller.signal })
-      .then(setPage)
-      .catch((error) => {
-        if (!controller.signal.aborted) setError(message(error));
-      });
-    return () => controller.abort();
+    const load = () => {
+      if (document.hidden) return;
+      void request(base + "?" + query, pageSchema, {
+        signal: controller.signal,
+      })
+        .then(setPage)
+        .catch((error) => {
+          if (!controller.signal.aborted) setError(message(error));
+        });
+    };
+    load();
+    window.addEventListener("focus", load);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", load);
+    };
   }, [base, siteId, archived, offset, version]);
 
   useEffect(() => {

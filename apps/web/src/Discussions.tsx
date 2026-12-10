@@ -306,6 +306,7 @@ export function Discussions({
           count++;
         } while (cursor && count < wanted);
         const deepLink = initialThread.current;
+        let linkError = "";
         if (
           deepLink &&
           !appendCursor &&
@@ -320,14 +321,15 @@ export function Discussions({
             );
             if (!reviewId || item.reviewId === reviewId) loaded.unshift(item);
           } catch (error) {
-            if (!signal?.aborted) setError(message(error));
+            linkError = message(error);
           }
         }
         if (sequence === latestRequest.current && !signal?.aborted) {
-          initialThread.current = "";
-          setThreads((previous) =>
-            appendCursor ? [...previous, ...loaded] : loaded,
-          );
+          setThreads((previous) => {
+            if (!appendCursor) return loaded;
+            const shown = new Set(previous.map(({ id }) => id));
+            return [...previous, ...loaded.filter(({ id }) => !shown.has(id))];
+          });
           setNextCursor(cursor);
           pagesLoaded.current = appendCursor ? pagesLoaded.current + 1 : count;
           if (!appendCursor)
@@ -336,7 +338,7 @@ export function Discussions({
                 ? value
                 : (loaded[0]?.id ?? ""),
             );
-          setError("");
+          setError(linkError);
         }
       } catch (error) {
         if (!signal?.aborted && sequence === latestRequest.current)
@@ -503,6 +505,14 @@ export function Discussions({
       setPending(null);
     }
   }
+  function clearLinkedThread() {
+    if (!initialThread.current) return;
+    initialThread.current = "";
+    const url = new URL(location.href);
+    url.searchParams.delete("thread");
+    history.replaceState(history.state, "", url);
+  }
+
   if (!projects.length)
     return (
       <Empty title="Нет проектов">
@@ -521,6 +531,7 @@ export function Discussions({
           id="project-filter"
           value={actualId}
           onChange={(event) => {
+            clearLinkedThread();
             setProjectId(event.target.value);
             setSiteId("");
             setReviewId("");
@@ -546,6 +557,7 @@ export function Discussions({
           disabled={busy}
           value={surface}
           onChange={(event) => {
+            clearLinkedThread();
             setSurface(event.target.value);
             setReviewId("");
             setArchived(false);
@@ -562,6 +574,7 @@ export function Discussions({
             value={siteId}
             disabled={busy}
             onChange={(event) => {
+              clearLinkedThread();
               setSiteId(event.target.value);
               setReviewId("");
             }}
@@ -580,7 +593,10 @@ export function Discussions({
             aria-label="Фильтр по ответственному"
             value={assignee}
             disabled={busy}
-            onChange={(event) => setAssignee(event.target.value)}
+            onChange={(event) => {
+              clearLinkedThread();
+              setAssignee(event.target.value);
+            }}
           >
             <option value="">Все ответственные</option>
             <option value="me">Назначено мне</option>
@@ -599,7 +615,10 @@ export function Discussions({
           maxLength={200}
           placeholder="Текст, автор или страница"
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => {
+            clearLinkedThread();
+            setSearch(event.target.value);
+          }}
         />
         <button disabled={loading || busy} onClick={() => void load()}>
           {loading ? "Загрузка…" : "Обновить"}
@@ -612,7 +631,10 @@ export function Discussions({
           siteId={siteId}
           reviewId={reviewId}
           canManage={canAssign}
-          select={setReviewId}
+          select={(id) => {
+            clearLinkedThread();
+            setReviewId(id);
+          }}
           archived={archived}
           setArchived={setArchived}
           refresh={() => load()}
@@ -633,6 +655,7 @@ export function Discussions({
               selected={selected}
               busy={busy}
               select={(id) => {
+                if (id !== selected) clearLinkedThread();
                 setSelected(id);
                 setReplyTarget("");
                 if (matchMedia("(max-width: 800px)").matches)
