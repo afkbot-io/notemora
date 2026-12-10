@@ -20,6 +20,7 @@ from .models import (
     User,
     identifier,
 )
+from .roles import can_manage_project
 from .schemas import CreateThread, Reply
 from .sites import purge_sites
 from .storage import Storage
@@ -38,7 +39,7 @@ def attachment_json(row: Attachment) -> dict:
 
 
 def threads_json(db: Session, threads: list[Thread], principal: Principal, role: str) -> list[dict]:
-    """Собирает активные сообщения/авторов/снимки двумя запросами для всей страницы."""
+    """Собирает активные сообщения, снимки и ответственных пакетно для всей страницы."""
     if not threads:
         return []
     rows = list(
@@ -65,6 +66,19 @@ def threads_json(db: Session, threads: list[Thread], principal: Principal, role:
     for file in files:
         by_comment.setdefault(file.comment_id, []).append(attachment_json(file))
     by_thread: dict[str, list[dict]] = {}
+    assignee_ids = {thread.assignee_id for thread in threads if thread.assignee_id}
+    assignees = (
+        {
+            user_id: name
+            for user_id, name in db.execute(
+                select(User.id, User.name).where(User.id.in_(assignee_ids))
+            )
+        }
+        if assignee_ids
+        else {}
+    )
+    can_write = principal.cookie or "comments:write" in principal.credential.scopes
+    can_moderate = can_manage_project(role)
     for row, name in rows:
         by_thread.setdefault(row.thread_id, []).append(
             {
@@ -75,8 +89,8 @@ def threads_json(db: Session, threads: list[Thread], principal: Principal, role:
                 "author": {"id": row.user_id, "name": name},
                 "createdAt": row.created_at,
                 "expiresAt": row.expires_at,
-                "canDelete": (principal.cookie or "comments:write" in principal.credential.scopes)
-                and (row.user_id == principal.user.id or role in {"owner", "moderator"}),
+                "canDelete": can_write and (row.user_id == principal.user.id or can_moderate),
+                "canSetStatus": can_write and can_moderate,
                 "captureState": row.capture_state,
                 "attachments": by_comment.get(row.id, []),
             }
@@ -86,6 +100,11 @@ def threads_json(db: Session, threads: list[Thread], principal: Principal, role:
             "id": thread.id,
             "context": thread.context,
             "anchor": thread.anchor,
+            "assignee": (
+                {"id": thread.assignee_id, "name": assignees[thread.assignee_id]}
+                if thread.assignee_id in assignees
+                else None
+            ),
             "comments": by_thread.get(thread.id, []),
         }
         for thread in threads
@@ -289,6 +308,7 @@ def purge_expired(db: Session, storage: Storage) -> dict[str, int]:
         select(Attachment)
         .where(
             or_(
+                Attachment.project_id.is_(None),
                 Attachment.state == "deleted",
                 Attachment.comment_id.in_(expired_message),
                 (Attachment.state == "uploaded")

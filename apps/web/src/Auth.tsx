@@ -15,6 +15,21 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
   useEffect(() => {
     if (activating) history.replaceState(null, "", "/activate");
   }, [activating]);
+  const [keycloak, setKeycloak] = useState(false);
+  const target = new URL(location.href);
+  const keycloakStatus = target.searchParams.get("keycloak");
+  target.searchParams.delete("keycloak");
+  const linking = !activating && keycloak && keycloakStatus === "link";
+  useEffect(() => {
+    if (activating) return;
+    const controller = new AbortController();
+    void request("/auth/keycloak", z.object({ enabled: z.boolean() }), {
+      signal: controller.signal,
+    })
+      .then(({ enabled }) => setKeycloak(enabled))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [activating]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
@@ -31,10 +46,15 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
           method: "POST",
           body: activating
             ? { token: activation.current, password }
-            : { email: data.get("email"), password },
+            : {
+                email: data.get("email"),
+                password,
+                ...(linking && { linkKeycloak: true }),
+              },
         },
       );
       if (activating) history.replaceState(null, "", "/");
+      else if (keycloakStatus) history.replaceState(null, "", target);
       setCsrf(me.csrfToken);
       complete(me);
     } catch (error) {
@@ -50,6 +70,23 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
           <span className="brand-mark">n</span>Notemora
         </div>
         <h2>{activating ? "Активация" : "Вход"}</h2>
+        {linking && (
+          <p className="auth-help">
+            Введите email и пароль Notemora, чтобы связать существующий аккаунт
+            с Keycloak.
+          </p>
+        )}
+        {keycloakStatus === "failed" && !activating && (
+          <Notice>
+            Не удалось войти через Keycloak. Повторите попытку или войдите по
+            паролю.
+          </Notice>
+        )}
+        {keycloakStatus === "denied" && !activating && (
+          <Notice>
+            Для этого аккаунта в Keycloak не выдан доступ к Notemora.
+          </Notice>
+        )}
         <form onSubmit={submit}>
           {!activating && (
             <label>
@@ -96,9 +133,26 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
               ? "Подождите…"
               : activating
                 ? "Активировать и войти"
-                : "Войти"}
+                : linking
+                  ? "Связать аккаунт и войти"
+                  : "Войти"}
           </button>
         </form>
+        {keycloak && !activating && (
+          <a
+            className="action-link full"
+            href={
+              linking
+                ? target.pathname + target.search + target.hash
+                : "/api/auth/keycloak/login?" +
+                  new URLSearchParams({
+                    returnTo: target.pathname + target.search + target.hash,
+                  })
+            }
+          >
+            {linking ? "Войти без привязки" : "Войти через Keycloak"}
+          </a>
+        )}
         {activating && <p className="auth-help">От 12 символов.</p>}
         {activating && !activation.current && (
           <Notice>Ссылка недействительна. Запросите новую.</Notice>

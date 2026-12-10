@@ -74,6 +74,13 @@ class Membership(Base):
 
 class Credential(Base):
     __tablename__ = "credentials"
+    __table_args__ = (
+        CheckConstraint(
+            "project_access = 'selected' OR "
+            "(project_access = 'all' AND kind = 'pat' AND project_ids = '[]'::jsonb)",
+            name="ck_credentials_project_access",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     digest: Mapped[str] = mapped_column(String(64), unique=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -81,6 +88,7 @@ class Credential(Base):
     name: Mapped[str] = mapped_column(String(100), default="")
     csrf: Mapped[str] = mapped_column(String(100), default="")
     project_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    project_access: Mapped[str] = mapped_column(String(8), server_default="selected")
     scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
     origin: Mapped[str] = mapped_column(String(400), default="")
     site_id: Mapped[str | None] = mapped_column(String(36))
@@ -103,6 +111,27 @@ class AuthorizationCode(Base):
     challenge: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class KeycloakBinding(Base):
+    __tablename__ = "keycloak_bindings"
+    __table_args__ = (UniqueConstraint("issuer", "user_id"),)
+    issuer: Mapped[str] = mapped_column(Text, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+
+
+class KeycloakFlow(Base):
+    __tablename__ = "keycloak_flows"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    browser: Mapped[str] = mapped_column(String(64))
+    policy: Mapped[str] = mapped_column(String(64))
+    phase: Mapped[str] = mapped_column(String(8))
+    target: Mapped[str] = mapped_column(Text)
+    nonce: Mapped[str] = mapped_column(String(64), default="")
+    verifier: Mapped[str] = mapped_column(String(64), default="")
+    subject: Mapped[str | None] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class LoginAttempt(Base):
@@ -157,6 +186,9 @@ class Thread(Base):
     anchor_digest: Mapped[str] = mapped_column(String(64))
     context: Mapped[dict] = mapped_column(JSONB)
     anchor: Mapped[dict] = mapped_column(JSONB)
+    assignee_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -180,8 +212,8 @@ class Comment(Base):
 class Attachment(Base):
     __tablename__ = "attachments"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
-    project_id: Mapped[str] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    project_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), index=True
     )
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     comment_id: Mapped[str | None] = mapped_column(

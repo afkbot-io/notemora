@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from .auth import PASSWORDS, user_json
 from .models import Credential, Invitation, Membership, Project, User
+from .roles import PROJECT_ROLES
 from .schemas import UserCreate
 
 
@@ -27,7 +28,7 @@ def create_user(
 ) -> dict:
     """Атомарно создаёт активный аккаунт и членство. Существующие аккаунты не меняет."""
     hashed = password_hash(password)
-    if role not in {"owner", "moderator", "member"}:
+    if role not in PROJECT_ROLES:
         raise ValueError("Неизвестная роль")
     with Session(engine) as db:
         if project_id and db.get(Project, project_id) is None:

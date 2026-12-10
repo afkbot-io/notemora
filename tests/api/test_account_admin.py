@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
 from review_platform.models import Credential, User
@@ -126,3 +127,54 @@ def test_search_finds_block_label_and_rejects_nul(api, project):
     response = client.get(path, params={"search": "Панель даты"})
     assert len(response.json()["threads"]) == 1
     assert client.get(path, params={"search": "bad\0text"}).status_code == 422
+
+
+def test_administrator_can_change_another_active_accounts_role(api):
+    admin, app = api
+    admin_id = admin.get("/api/auth/me").json()["user"]["id"]
+    invitation = admin.post(
+        "/api/users", json={"name": "Участник", "email": "member@example.test"}
+    ).json()
+    path = f"/api/users/{invitation['id']}/role"
+    assert admin.patch(path, json={"owner": True}).status_code == 409
+    assert admin.patch(f"/api/users/{admin_id}/role", json={"owner": False}).status_code == 409
+
+    with TestClient(app, headers={"Origin": "http://testserver"}) as member:
+        activation = member.post(
+            "/api/auth/activate",
+            json={"token": invitation["activationToken"], "password": PASSWORD},
+        )
+        assert activation.status_code == 200
+        member.headers["X-CSRF-Token"] = activation.json()["csrfToken"]
+        assert member.patch(path, json={"owner": True}).status_code == 403
+        assert admin.patch(path, json={"owner": "true"}).status_code == 422
+        assert (
+            admin.patch(path, headers={"X-CSRF-Token": ""}, json={"owner": True}).status_code == 403
+        )
+        granted = admin.patch(path, json={"owner": True})
+        assert granted.status_code == 200
+        assert granted.json()["owner"] is True
+        assert member.get("/api/users").status_code == 200
+
+        removed = admin.patch(path, json={"owner": False})
+        assert removed.status_code == 200
+        assert removed.json()["owner"] is False
+        assert member.get("/api/users").status_code == 403
+        assert member.get("/api/auth/me").json()["user"]["owner"] is False
+
+        assert admin.patch(path, json={"owner": True}).status_code == 200
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            demote_member = pool.submit(admin.patch, path, json={"owner": False})
+            demote_admin = pool.submit(
+                member.patch, f"/api/users/{admin_id}/role", json={"owner": False}
+            )
+            assert sorted(
+                [demote_member.result().status_code, demote_admin.result().status_code]
+            ) == [
+                200,
+                403,
+            ]
+        assert (
+            sum(client.get("/api/auth/me").json()["user"]["owner"] for client in (admin, member))
+            == 1
+        )

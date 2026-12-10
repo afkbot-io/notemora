@@ -9,7 +9,14 @@ export const service = "https://review.example.test";
 
 async function mockService(
   context,
-  { existing = false, cabinet = false, dashboard = false, twoComments = false },
+  {
+    existing = false,
+    cabinet = false,
+    dashboard = false,
+    twoComments = false,
+    guest = false,
+    keycloakEnabled = false,
+  },
 ) {
   const headers = {
     "Access-Control-Allow-Origin": origin,
@@ -41,6 +48,7 @@ async function mockService(
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
         canDelete: true,
+        ...(guest ? { canSetStatus: false, status: "confirmed" } : {}),
         captureState: "none",
         attachments: [],
       },
@@ -102,12 +110,16 @@ async function mockService(
                 {
                   id: "synthetic-ui",
                   name: "Доставка",
-                  role: "member",
+                  role: guest ? "guest" : "member",
                   origins: [origin],
                 },
               ]
             : [],
         });
+      if (dashboard && url.pathname === "/api/projects/synthetic-ui/members")
+        return route.fulfill({ json: [{ ...account.user, role: "member" }] });
+      if (dashboard && url.pathname === "/api/v1/projects/synthetic-ui/sites")
+        return route.fulfill({ json: [] });
       if (url.pathname === "/api/auth/authorize") {
         expect(request.postDataJSON()).toMatchObject({
           projectId: "synthetic-ui",
@@ -132,6 +144,9 @@ async function mockService(
           }
         </script>`,
       });
+    }
+    if (url.pathname === "/api/auth/keycloak") {
+      return route.fulfill({ json: { enabled: keycloakEnabled } });
     }
     if (url.pathname === "/api/auth/exchange") {
       const body = request.postDataJSON();
@@ -195,11 +210,12 @@ async function mockService(
   });
 }
 
-export async function openCabinet(page, context) {
+export async function openCabinet(page, context, { guest = false } = {}) {
   await mockService(context, {
     dashboard: true,
     existing: true,
     twoComments: true,
+    guest,
   });
   await page.goto(service);
   return page.getByRole("region", { name: "Переписка" });
@@ -214,12 +230,20 @@ export async function openWidget(
     belowFold = false,
     signIn = true,
     cabinet = false,
+    keycloakEnabled = false,
     embedded = false,
     pageUrl = origin,
     twoComments = false,
+    guest = false,
   } = {},
 ) {
-  await mockService(context, { existing, cabinet, twoComments });
+  await mockService(context, {
+    existing,
+    cabinet,
+    twoComments,
+    guest,
+    keycloakEnabled,
+  });
   await context.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/frame-host") {

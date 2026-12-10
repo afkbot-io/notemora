@@ -2,12 +2,21 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod";
 import { message, request, userSchema } from "./api";
-import type { User } from "./api";
+import type { Project, User } from "./api";
 import { CopyButton, Modal, Notice } from "./ui";
+import { ProjectRoleSelect } from "./Projects";
 
-export function People() {
+export function People({
+  projects,
+  currentUserId,
+}: {
+  projects: Project[];
+  currentUserId: string;
+}) {
   const [users, setUsers] = useState<User[]>([]);
   const [adding, setAdding] = useState(false);
+  const [invitedProject, setInvitedProject] = useState("");
+  const [editingRole, setEditingRole] = useState<User>();
   const [activation, setActivation] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -29,7 +38,12 @@ export function People() {
         userSchema.extend({ activationToken: z.string() }),
         {
           method: "POST",
-          body: { name: data.get("name"), email: data.get("email") },
+          body: {
+            name: data.get("name"),
+            email: data.get("email"),
+            projectId: data.get("project") || null,
+            projectRole: data.get("projectRole") ?? undefined,
+          },
         },
       );
       setActivation(
@@ -39,6 +53,31 @@ export function People() {
       );
       setAdding(false);
       await reload();
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function saveRole(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingRole || busy) return;
+    const role = new FormData(event.currentTarget).get("role");
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await request(
+        `/users/${editingRole.id}/role`,
+        userSchema,
+        {
+          method: "PATCH",
+          body: { owner: role === "admin" },
+        },
+      );
+      setUsers((rows) =>
+        rows.map((user) => (user.id === updated.id ? updated : user)),
+      );
+      setEditingRole(undefined);
     } catch (error) {
       setError(message(error));
     } finally {
@@ -87,20 +126,22 @@ export function People() {
           className="primary"
           onClick={() => {
             setError("");
+            setInvitedProject("");
             setAdding(true);
           }}
         >
           Пригласить участника
         </button>
       </div>
-      {error && !adding && <Notice>{error}</Notice>}
+      {error && !adding && !editingRole && <Notice>{error}</Notice>}
       <div className="table-wrap people-table">
         <table>
           <thead>
             <tr>
               <th>Участник</th>
+              <th>Роль</th>
               <th>Состояние</th>
-              <th>Действие</th>
+              <th>Действия</th>
             </tr>
           </thead>
           <tbody>
@@ -109,6 +150,11 @@ export function People() {
                 <td>
                   <strong>{user.name}</strong>
                   <span className="table-sub">{user.email}</span>
+                </td>
+                <td>
+                  <span className="badge">
+                    {user.owner ? "Администратор" : "Участник"}
+                  </span>
                 </td>
                 <td>
                   <span className={"badge " + (user.active ? "success" : "")}>
@@ -120,9 +166,19 @@ export function People() {
                       }[user.state]
                     }
                   </span>
-                  {user.owner && <span className="badge">Администратор</span>}
                 </td>
                 <td>
+                  {user.active && user.id !== currentUserId && (
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        setError("");
+                        setEditingRole(user);
+                      }}
+                    >
+                      Сменить роль
+                    </button>
+                  )}
                   {!user.owner && (
                     <>
                       {user.state !== "invited" && (
@@ -160,10 +216,71 @@ export function People() {
               Email
               <input name="email" type="email" required />
             </label>
+            {projects.length > 0 && (
+              <>
+                <label>
+                  Проект
+                  <select
+                    name="project"
+                    value={invitedProject}
+                    onChange={(event) => setInvitedProject(event.target.value)}
+                    aria-describedby="invite-project-help"
+                  >
+                    <option value="">Без проекта</option>
+                    {projects.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {invitedProject && <ProjectRoleSelect name="projectRole" />}
+                <p className="muted small" id="invite-project-help">
+                  После активации участнику будут доступны сайты выбранного
+                  проекта.
+                </p>
+              </>
+            )}
             <p className="muted small">Скопируйте ссылку после создания.</p>
             {error && <Notice>{error}</Notice>}
             <button className="primary full" disabled={busy}>
               Создать приглашение
+            </button>
+          </form>
+        </Modal>
+      )}
+      {editingRole && (
+        <Modal
+          title="Сменить роль"
+          close={() => {
+            if (!busy) {
+              setEditingRole(undefined);
+              setError("");
+            }
+          }}
+        >
+          <p>
+            {editingRole.name} · {editingRole.email}
+          </p>
+          <form onSubmit={saveRole}>
+            <label>
+              Роль
+              <select
+                name="role"
+                defaultValue={editingRole.owner ? "admin" : "member"}
+                autoFocus
+              >
+                <option value="member">Участник</option>
+                <option value="admin">Администратор</option>
+              </select>
+            </label>
+            <p className="muted small">
+              Администратор управляет аккаунтами и имеет доступ ко всем
+              проектам.
+            </p>
+            {error && <Notice>{error}</Notice>}
+            <button className="primary full" disabled={busy}>
+              Сохранить роль
             </button>
           </form>
         </Modal>

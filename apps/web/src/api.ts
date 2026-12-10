@@ -9,16 +9,39 @@ export const userSchema = z.object({
   state: z.enum(["active", "invited", "disabled"]),
 });
 export const meSchema = z.object({ user: userSchema, csrfToken: z.string() });
+export const projectRoleSchema = z.enum([
+  "guest",
+  "member",
+  "moderator",
+  "owner",
+]);
+export type ProjectRole = z.infer<typeof projectRoleSchema>;
+export const projectRoleLabels: Record<ProjectRole, string> = {
+  guest: "Гость",
+  member: "Член команды",
+  moderator: "Член команды",
+  owner: "Администратор проекта",
+};
+export const projectRoleOptions = ["guest", "member", "owner"] as const;
+export const projectMemberSchema = userSchema.extend({
+  role: projectRoleSchema,
+});
+
+export function canManageProject(role: ProjectRole): boolean {
+  return role !== "guest";
+}
+
 export const projectSchema = z.object({
   id: z.string(),
   name: z.string(),
-  role: z.enum(["owner", "moderator", "member"]),
+  role: projectRoleSchema,
   origins: z.array(z.string()),
 });
 export const tokenSchema = z.object({
   id: z.string(),
   name: z.string(),
   projectIds: z.array(z.string()),
+  projectAccess: z.enum(["selected", "all"]).default("selected"),
   scopes: z.array(z.string()),
   createdAt: z.string(),
   expiresAt: z.string(),
@@ -45,6 +68,7 @@ export const attachmentSchema = z.object({
 });
 export const threadSchema = z.object({
   id: z.string(),
+  assignee: z.object({ id: z.string(), name: z.string() }).nullish(),
   context: z.object({
     pageTitle: z.string(),
     pageKey: z.string(),
@@ -65,6 +89,7 @@ export const threadSchema = z.object({
       createdAt: z.string(),
       expiresAt: z.string(),
       canDelete: z.boolean(),
+      canSetStatus: z.boolean().optional(),
       captureState: z.string(),
       attachments: z.array(attachmentSchema),
     }),
@@ -72,6 +97,7 @@ export const threadSchema = z.object({
 });
 export type Me = z.infer<typeof meSchema>;
 export type Project = z.infer<typeof projectSchema>;
+export type ProjectMember = z.infer<typeof projectMemberSchema>;
 export type Thread = z.infer<typeof threadSchema>;
 export type CommentMark = "fixed" | "confirmed";
 export type User = z.infer<typeof userSchema>;

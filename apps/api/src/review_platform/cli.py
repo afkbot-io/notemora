@@ -2,7 +2,9 @@
 
 import argparse
 import getpass
+import logging
 import sys
+from copy import deepcopy
 from urllib.parse import quote
 from uuid import UUID
 
@@ -17,19 +19,36 @@ from sqlalchemy.orm import Session
 from .admin import create_user, set_password
 from .auth import bootstrap_owner
 from .config import Settings
+from .keycloak import CALLBACK_PATH
 from .reviews import purge_expired
+from .roles import PROJECT_ROLES
 from .schemas import UserCreate
 from .storage import Storage
+
+
+class KeycloakAccessLog(logging.Filter):
+    """Исключает OAuth-код и state из строки журнала доступа."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            if args[2].partition("?")[0] == CALLBACK_PATH:
+                record.args = (*args[:2], CALLBACK_PATH, *args[3:])
+        return True
 
 
 def serve() -> None:
     """Запускает API только на заданном адресе, без автоматических миграций."""
     settings = Settings()
+    log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
+    log_config["filters"] = {"keycloak": {"()": KeycloakAccessLog}}
+    log_config["handlers"]["access"]["filters"] = ["keycloak"]
     uvicorn.run(
         "review_platform.app:create_app",
         factory=True,
         host=settings.api_host,
         port=settings.api_port,
+        log_config=log_config,
     )
 
 
@@ -47,7 +66,7 @@ def main() -> None:
     create.add_argument("--name", required=True)
     create.add_argument("--admin", action="store_true")
     create.add_argument("--project", type=UUID)
-    create.add_argument("--role", choices=["member", "moderator", "owner"], default="member")
+    create.add_argument("--role", choices=PROJECT_ROLES, default="member")
     create.add_argument("--password-stdin", action="store_true")
     reset = commands.add_parser("set-password")
     reset.add_argument("--email", required=True)

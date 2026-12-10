@@ -1,7 +1,7 @@
 """Проекты, членство и приглашения в независимый сервис."""
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -13,41 +13,48 @@ from .auth import (
     db_session,
     owner,
     project_role,
+    require_project_team,
     user_json,
 )
-from .models import Credential, Invitation, Membership, Project, ProjectOrigin, User
-from .schemas import MemberCreate, ProjectCreate, UserCreate, UserState
+from .models import Credential, Invitation, Membership, Project, ProjectOrigin, Thread, User
+from .roles import can_manage_project
+from .schemas import (
+    MemberCreate,
+    MemberRoleUpdate,
+    ProjectCreate,
+    UserCreate,
+    UserRoleUpdate,
+    UserState,
+)
 
 router = APIRouter(prefix="/api")
 
 
-def project_json(db: Session, project: Project, role: str) -> dict:
-    return {
-        "id": project.id,
-        "name": project.name,
-        "role": role,
-        "origins": list(
-            db.scalars(
-                select(ProjectOrigin.origin)
-                .where(ProjectOrigin.project_id == project.id)
-                .order_by(ProjectOrigin.origin)
-            )
-        ),
-    }
+def project_json(project: Project, role: str, origins: list[str]) -> dict:
+    return {"id": project.id, "name": project.name, "role": role, "origins": origins}
 
 
 @router.get("/projects")
 def projects(principal: Principal = Depends(authenticate), db: Session = Depends(db_session)):
-    query = select(Project).order_by(Project.name, Project.id)
+    role = literal("owner") if principal.user.owner else Membership.role
+    query = (
+        select(Project, role, ProjectOrigin.origin)
+        .outerjoin(ProjectOrigin)
+        .order_by(Project.name, Project.id, ProjectOrigin.origin)
+    )
     if not principal.user.owner:
-        query = query.where(
-            Project.id.in_(
-                select(Membership.project_id).where(Membership.user_id == principal.user.id)
-            )
+        query = query.join(Membership, Membership.project_id == Project.id).where(
+            Membership.user_id == principal.user.id
         )
-    if not principal.cookie:
+    if principal.limits_projects:
         query = query.where(Project.id.in_(principal.credential.project_ids))
-    return [project_json(db, row, project_role(db, principal, row.id)) for row in db.scalars(query)]
+    result: dict[str, dict] = {}
+    for project, access_role, origin in db.execute(query):
+        if project.id not in result:
+            result[project.id] = project_json(project, access_role, [])
+        if origin is not None:
+            result[project.id]["origins"].append(origin)
+    return list(result.values())
 
 
 @router.post("/projects", status_code=201)
@@ -61,7 +68,7 @@ def create_project(
     for origin in body.origins:
         db.add(ProjectOrigin(project_id=project.id, origin=origin))
     db.commit()
-    return project_json(db, project, "owner")
+    return project_json(project, "owner", body.origins)
 
 
 @router.put("/projects/{project_id}")
@@ -71,28 +78,63 @@ def edit_project(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права владельца проекта")
-    project = db.get(Project, project_id)
+    project = db.get(Project, project_id, with_for_update=True)
+    role = project_role(db, principal, project_id)
+    require_project_team(role)
     project.name = body.name
-    from sqlalchemy import delete
 
     db.execute(delete(ProjectOrigin).where(ProjectOrigin.project_id == project_id))
     for origin in body.origins:
         db.add(ProjectOrigin(project_id=project_id, origin=origin))
     db.commit()
-    return project_json(db, project, "owner")
+    return project_json(project, role, body.origins)
+
+
+def lock_project_access(db: Session, principal: Principal, project_id: str) -> Project:
+    """Сериализует изменения членства и проверяет полномочия после получения блокировки."""
+    project = db.get(Project, project_id, with_for_update=True)
+    if project is None:
+        raise HTTPException(404, "Проект недоступен")
+    if project_role(db, principal, project_id) != "owner":
+        raise HTTPException(403, "Нужны права администратора проекта")
+    return project
+
+
+@router.delete("/projects/{project_id}", status_code=204)
+def remove_project(
+    project_id: str,
+    principal: Principal = Depends(cabinet),
+    db: Session = Depends(db_session),
+):
+    """Закрывает проект и его сайты. Строки снимков остаются до фоновой очистки файлов."""
+    project = lock_project_access(db, principal, project_id)
+    db.delete(project)
+    db.commit()
+
+
+def clear_assignments(db: Session, project_id: str, user_id: str) -> None:
+    db.execute(
+        update(Thread)
+        .where(Thread.project_id == project_id, Thread.assignee_id == user_id)
+        .values(assignee_id=None)
+    )
+
+
+def check_role_change(principal: Principal, user_id: str, role: str) -> None:
+    if user_id == principal.user.id and role != "owner":
+        raise HTTPException(409, "Свою роль администратора проекта менять нельзя")
 
 
 @router.get("/projects/{project_id}/members")
 def members(
     project_id: str, principal: Principal = Depends(cabinet), db: Session = Depends(db_session)
 ):
-    project_role(db, principal, project_id)
+    require_project_team(project_role(db, principal, project_id))
     rows = db.execute(
         select(User, Membership.role)
         .join(Membership, Membership.user_id == User.id)
         .where(Membership.project_id == project_id)
+        .order_by(User.name, User.id)
     )
     return [{**user_json(user), "role": role} for user, role in rows]
 
@@ -104,11 +146,11 @@ def add_member(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права владельца проекта")
+    lock_project_access(db, principal, project_id)
     user = db.scalar(select(User).where(User.email == body.email.strip().casefold()))
     if user is None:
         raise HTTPException(422, "Сначала создайте аккаунт участника")
+    check_role_change(principal, user.id, body.role)
     db.execute(
         insert(Membership)
         .values(project_id=project_id, user_id=user.id, role=body.role)
@@ -116,8 +158,30 @@ def add_member(
             index_elements=[Membership.project_id, Membership.user_id], set_={"role": body.role}
         )
     )
+    if not can_manage_project(body.role):
+        clear_assignments(db, project_id, user.id)
     db.commit()
     return {**user_json(user), "role": body.role}
+
+
+@router.patch("/projects/{project_id}/members/{user_id}")
+def edit_member_role(
+    project_id: str,
+    user_id: str,
+    body: MemberRoleUpdate,
+    principal: Principal = Depends(cabinet),
+    db: Session = Depends(db_session),
+):
+    lock_project_access(db, principal, project_id)
+    membership = db.get(Membership, (project_id, user_id))
+    if membership is None:
+        raise HTTPException(404, "Участник недоступен")
+    check_role_change(principal, user_id, body.role)
+    membership.role = body.role
+    if not can_manage_project(body.role):
+        clear_assignments(db, project_id, user_id)
+    db.commit()
+    return {**user_json(db.get(User, user_id)), "role": body.role}
 
 
 @router.delete("/projects/{project_id}/members/{user_id}", status_code=204)
@@ -127,14 +191,14 @@ def remove_member(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права владельца проекта")
+    lock_project_access(db, principal, project_id)
     membership = db.get(Membership, (project_id, user_id))
     if membership is None:
         raise HTTPException(404, "Участник недоступен")
     if user_id == principal.user.id:
         raise HTTPException(409, "Нельзя удалить себя из проекта")
     db.delete(membership)
+    clear_assignments(db, project_id, user_id)
     db.commit()
 
 
@@ -147,12 +211,17 @@ def users(principal: Principal = Depends(owner), db: Session = Depends(db_sessio
 def invite(
     body: UserCreate, principal: Principal = Depends(owner), db: Session = Depends(db_session)
 ):
-    """Создаёт аккаунт без пароля и одноразовую ссылку; письма автоматически не отправляет."""
+    """Создаёт приглашение и, если указан проект, сразу добавляет в него участника."""
+    project = db.get(Project, str(body.project_id)) if body.project_id else None
+    if body.project_id and project is None:
+        raise HTTPException(404, "Проект недоступен")
     if db.scalar(select(User.id).where(User.email == body.email)):
         raise HTTPException(409, "Аккаунт с этим email уже существует")
     user = User(email=body.email, name=body.name)
     db.add(user)
     db.flush()
+    if project is not None:
+        db.add(Membership(project_id=project.id, user_id=user.id, role=body.project_role))
     raw = create_invitation(db, user)
     db.commit()
     return {**user_json(user), "activationToken": raw}
@@ -178,13 +247,48 @@ def user_state(
     principal: Principal = Depends(owner),
     db: Session = Depends(db_session),
 ):
-    user = db.get(User, user_id)
+    user = db.get(User, user_id, with_for_update=True, populate_existing=True)
     if user is None:
         raise HTTPException(404, "Аккаунт недоступен")
     if user.owner or (body.active and not user.password_hash):
         raise HTTPException(409, "Для этого аккаунта изменение недоступно")
     if not body.active:
         db.execute(update(Credential).where(Credential.user_id == user.id).values(revoked=True))
+        db.execute(update(Thread).where(Thread.assignee_id == user.id).values(assignee_id=None))
     user.active = body.active
+    db.commit()
+    return user_json(user)
+
+
+@router.patch("/users/{user_id}/role")
+def user_role(
+    user_id: str,
+    body: UserRoleUpdate,
+    principal: Principal = Depends(owner),
+    db: Session = Depends(db_session),
+):
+    """Меняет роль другого аккаунта на момент запроса под блокировкой обеих записей."""
+    actor_id = principal.user.id
+    if user_id == actor_id:
+        raise HTTPException(409, "Свою роль менять нельзя")
+    users = {
+        row.id: row
+        for row in db.scalars(
+            select(User)
+            .where(User.id.in_([actor_id, user_id]))
+            .order_by(User.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    actor = users.get(actor_id)
+    if actor is None or not actor.active or not actor.owner:
+        raise HTTPException(403, "Нужны права администратора")
+    user = users.get(user_id)
+    if user is None:
+        raise HTTPException(404, "Аккаунт недоступен")
+    if body.owner and not user.active:
+        raise HTTPException(409, "Администратором можно назначить активного участника")
+    user.owner = body.owner
     db.commit()
     return user_json(user)

@@ -501,6 +501,16 @@ td button {
 .mcp-skill {
   margin-top: 10px;
 }
+.agent-project-list {
+  max-height: 12rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.agent-project-list .check,
+.token-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .token-section {
   margin-top: 24px;
 }
@@ -607,13 +617,28 @@ td button {
   min-height: calc(100dvh - 215px);
 }
 .thread-list {
+  min-width: 0;
   background: #fbfcff;
   border-right: 1px solid #e0e6f0;
+}
+.thread-group h2 {
+  font-size: 13px;
+  line-height: 1.4;
+  margin: 0;
+  padding: 11px 16px;
+  border-bottom: 1px solid #e0e6f0;
+  background: #f0f3f9;
+  overflow-wrap: anywhere;
+}
+.thread-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .thread-row {
   display: block;
   width: 100%;
-  padding: 21px;
+  padding: 14px 16px;
   border: 0;
   border-bottom: 1px solid #e6ebf4;
   border-radius: 0;
@@ -627,21 +652,40 @@ td button {
 .thread-row-top {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   color: #64738b;
-  margin-bottom: 12px;
+  margin-bottom: 5px;
   font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.thread-row-top time {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
 }
 .thread-row > strong {
   font-size: 15px;
   display: block;
+  overflow-wrap: anywhere;
 }
-.thread-row p {
+.thread-excerpt {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   font-weight: 400;
   margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.thread-row-foot {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: #526179;
+  overflow-wrap: anywhere;
 }
 .thread-detail {
   min-width: 0;
@@ -656,6 +700,32 @@ td button {
 .detail-header code {
   color: #64738b;
   overflow-wrap: anywhere;
+}
+.thread-location {
+  color: #526179;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.thread-assignee {
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.thread-assignee select {
+  max-width: min(100%, 290px);
+}
+.thread-anchor {
+  max-width: 100%;
+  font-size: 13px;
+}
+.project-delete {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #e0e6f0;
 }
 .detail-meta {
   display: flex;
@@ -752,6 +822,7 @@ td button {
 }
 .screenshot img {
   display: block;
+  height: auto;
   max-height: 340px;
   max-width: 100%;
   margin: auto;
@@ -1069,6 +1140,21 @@ dialog form {
   }
 }
 @media (max-width: 640px) {
+  .filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .filters select {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .filters input {
+    min-width: 0;
+  }
+  .thread-list {
+    max-height: min(45dvh, 360px);
+  }
   .sites-toolbar {
     grid-template-columns: minmax(0, 1fr);
   }
