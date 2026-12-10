@@ -3,13 +3,14 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from html import escape
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
@@ -217,14 +218,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     dist = settings.web_dist
     if (dist / "index.html").exists():
+        origin = escape(settings.web_origin)
+        index_html = (
+            (dist / "index.html")
+            .read_text(encoding="utf-8")
+            .replace('property="og:url" content="/"', f'property="og:url" content="{origin}/"')
+            .replace('property="og:image" content="/', f'property="og:image" content="{origin}/')
+        )
         if (dist / "assets").exists():
             app.mount("/assets", StaticFiles(directory=dist / "assets"))
         if (dist / "sdk").exists():
             app.mount("/sdk", StaticFiles(directory=dist / "sdk"))
 
-        @app.get("/favicon.svg", include_in_schema=False)
-        def favicon():
-            return FileResponse(dist / "favicon.svg")
+        @app.api_route("/favicon.svg", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/apple-touch-icon.png", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/social-card.png", methods=["GET", "HEAD"], include_in_schema=False)
+        def branding_asset(request: Request):
+            path = dist / request.url.path.removeprefix("/")
+            if not path.is_file():
+                raise HTTPException(404, "Файл недоступен")
+            return FileResponse(path)
 
         @app.get("/agents.md", include_in_schema=False)
         @app.get("/skills/notemora/SKILL.md", include_in_schema=False)
@@ -243,8 +257,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/people", include_in_schema=False)
         @app.get("/tokens", include_in_schema=False)
         def index():
-            return FileResponse(
-                dist / "index.html",
+            return HTMLResponse(
+                index_html,
                 headers={
                     "Cache-Control": "private, no-store",
                     "Content-Security-Policy": CABINET_CSP,

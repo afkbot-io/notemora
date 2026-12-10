@@ -1,7 +1,7 @@
 """Проекты, членство и приглашения в независимый сервис."""
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -30,33 +30,31 @@ from .schemas import (
 router = APIRouter(prefix="/api")
 
 
-def project_json(db: Session, project: Project, role: str) -> dict:
-    return {
-        "id": project.id,
-        "name": project.name,
-        "role": role,
-        "origins": list(
-            db.scalars(
-                select(ProjectOrigin.origin)
-                .where(ProjectOrigin.project_id == project.id)
-                .order_by(ProjectOrigin.origin)
-            )
-        ),
-    }
+def project_json(project: Project, role: str, origins: list[str]) -> dict:
+    return {"id": project.id, "name": project.name, "role": role, "origins": origins}
 
 
 @router.get("/projects")
 def projects(principal: Principal = Depends(authenticate), db: Session = Depends(db_session)):
-    query = select(Project).order_by(Project.name, Project.id)
+    role = literal("owner") if principal.user.owner else Membership.role
+    query = (
+        select(Project, role, ProjectOrigin.origin)
+        .outerjoin(ProjectOrigin)
+        .order_by(Project.name, Project.id, ProjectOrigin.origin)
+    )
     if not principal.user.owner:
-        query = query.where(
-            Project.id.in_(
-                select(Membership.project_id).where(Membership.user_id == principal.user.id)
-            )
+        query = query.join(Membership, Membership.project_id == Project.id).where(
+            Membership.user_id == principal.user.id
         )
     if principal.limits_projects:
         query = query.where(Project.id.in_(principal.credential.project_ids))
-    return [project_json(db, row, project_role(db, principal, row.id)) for row in db.scalars(query)]
+    result: dict[str, dict] = {}
+    for project, access_role, origin in db.execute(query):
+        if project.id not in result:
+            result[project.id] = project_json(project, access_role, [])
+        if origin is not None:
+            result[project.id]["origins"].append(origin)
+    return list(result.values())
 
 
 @router.post("/projects", status_code=201)
@@ -70,7 +68,7 @@ def create_project(
     for origin in body.origins:
         db.add(ProjectOrigin(project_id=project.id, origin=origin))
     db.commit()
-    return project_json(db, project, "owner")
+    return project_json(project, "owner", body.origins)
 
 
 @router.put("/projects/{project_id}")
@@ -89,7 +87,7 @@ def edit_project(
     for origin in body.origins:
         db.add(ProjectOrigin(project_id=project_id, origin=origin))
     db.commit()
-    return project_json(db, project, role)
+    return project_json(project, role, body.origins)
 
 
 def lock_project_access(db: Session, principal: Principal, project_id: str) -> Project:

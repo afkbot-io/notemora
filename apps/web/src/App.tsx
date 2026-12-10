@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { z } from "zod";
 import {
   ApiError,
@@ -11,13 +11,23 @@ import {
 import type { Me, Project } from "./api";
 import { Notice } from "./ui";
 import { SignIn, AuthorizeWidget } from "./Auth";
-import { Projects } from "./Projects";
-import { People } from "./People";
-import { Tokens } from "./Access";
-import { Discussions } from "./Discussions";
-import { Sites } from "./Sites";
-import { SiteViewer } from "./SiteViewer";
 import type { Site } from "./api";
+const Projects = lazy(() =>
+  import("./Projects").then((m) => ({ default: m.Projects })),
+);
+const People = lazy(() =>
+  import("./People").then((m) => ({ default: m.People })),
+);
+const Tokens = lazy(() =>
+  import("./Access").then((m) => ({ default: m.Tokens })),
+);
+const Discussions = lazy(() =>
+  import("./Discussions").then((m) => ({ default: m.Discussions })),
+);
+const Sites = lazy(() => import("./Sites").then((m) => ({ default: m.Sites })));
+const SiteViewer = lazy(() =>
+  import("./SiteViewer").then((m) => ({ default: m.SiteViewer })),
+);
 type Tab = "threads" | "sites" | "projects" | "people" | "tokens";
 const tabPaths = {
   threads: "/",
@@ -26,6 +36,13 @@ const tabPaths = {
   people: "/people",
   tokens: "/tokens",
 } satisfies Record<Tab, string>;
+const labels: Record<Tab, string> = {
+  threads: "Обсуждения",
+  sites: "Сайты",
+  projects: "Проекты",
+  people: "Участники",
+  tokens: "Доступ агенту",
+};
 const tabs: Tab[] = ["threads", "sites", "projects", "people", "tokens"];
 
 function currentTab() {
@@ -88,6 +105,12 @@ export function App() {
     if (me && currentTab())
       void loadProjects().catch((error) => setError(message(error)));
   }, [me, loadProjects]);
+  useEffect(() => {
+    document.title =
+      me && currentTab()
+        ? `${labels[tab]} · Notemora`
+        : "Notemora — обсуждения интерфейсов";
+  }, [me, tab]);
   if (loading)
     return (
       <main className="loading-page" role="status">
@@ -110,19 +133,21 @@ export function App() {
   const hosted = /^\/sites\/([0-9a-f-]{36})(\/.*)?$/i.exec(location.pathname);
   if (hosted?.[1])
     return (
-      <SiteViewer
-        key={hosted[1]}
-        siteId={hosted[1]}
-        target={(hosted[2] ?? "/") + location.search + location.hash}
-      />
+      <Suspense
+        fallback={
+          <main className="loading-page" role="status">
+            Загружаем сайт…
+          </main>
+        }
+      >
+        <SiteViewer
+          key={hosted[1]}
+          siteId={hosted[1]}
+          target={(hosted[2] ?? "/") + location.search + location.hash}
+        />
+      </Suspense>
     );
-  const labels: Record<Tab, string> = {
-    threads: "Обсуждения",
-    sites: "Сайты",
-    projects: "Проекты",
-    people: "Участники",
-    tokens: "Доступ агенту",
-  };
+
   async function logout() {
     try {
       await request("/auth/logout", z.undefined(), { method: "POST" });
@@ -146,7 +171,7 @@ export function App() {
         К содержимому
       </a>
       <aside className="sidebar">
-        <a className="brand" href="/">
+        <a className="brand" href="/" translate="no">
           <span className="brand-mark">n</span>Notemora
         </a>
         <nav aria-label="Разделы">
@@ -192,39 +217,41 @@ export function App() {
           )}
         </header>
         {error && <Notice>{error}</Notice>}
-        {tab === "threads" && (
-          <Discussions
-            projects={projects}
-            initialSite={discussionSite}
-            openProjects={() => openTab("projects")}
-          />
-        )}
-        {tab === "sites" && (
-          <Sites
-            projects={projects}
-            initialProject={siteProject}
-            discuss={(site) => {
-              setDiscussionSite(site);
-              openTab("threads");
-            }}
-          />
-        )}
-        {tab === "projects" && (
-          <Projects
-            projects={projects}
-            userId={me.user.id}
-            owner={me.user.owner}
-            reload={loadProjects}
-            openSites={(projectId) => {
-              setSiteProject(projectId);
-              openTab("sites");
-            }}
-          />
-        )}
-        {tab === "people" && me.user.owner && (
-          <People projects={projects} currentUserId={me.user.id} />
-        )}
-        {tab === "tokens" && <Tokens projects={projects} />}
+        <Suspense fallback={<p role="status">Загружаем раздел…</p>}>
+          {tab === "threads" && (
+            <Discussions
+              projects={projects}
+              initialSite={discussionSite}
+              openProjects={() => openTab("projects")}
+            />
+          )}
+          {tab === "sites" && (
+            <Sites
+              projects={projects}
+              initialProject={siteProject}
+              discuss={(site) => {
+                setDiscussionSite(site);
+                openTab("threads");
+              }}
+            />
+          )}
+          {tab === "projects" && (
+            <Projects
+              projects={projects}
+              userId={me.user.id}
+              owner={me.user.owner}
+              reload={loadProjects}
+              openSites={(projectId) => {
+                setSiteProject(projectId);
+                openTab("sites");
+              }}
+            />
+          )}
+          {tab === "people" && me.user.owner && (
+            <People projects={projects} currentUserId={me.user.id} />
+          )}
+          {tab === "tokens" && <Tokens projects={projects} />}
+        </Suspense>
       </main>
     </div>
   );
