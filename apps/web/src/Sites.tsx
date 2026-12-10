@@ -135,6 +135,7 @@ export function Sites({
         <label>
           Проект
           <select
+            aria-label="Проект"
             value={projectId}
             onChange={(event) => {
               setPicked(event.target.value);

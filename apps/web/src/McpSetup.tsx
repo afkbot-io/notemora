@@ -52,7 +52,8 @@ export function McpSetup() {
               В Claude откройте Customize → Connectors → Add custom connector.
               Вставьте URL MCP. Выберите <strong>API key</strong> и способ
               передачи <strong>Authorization: Bearer</strong>. В поле ключа
-              вставьте токен.
+              вставьте токен. Для общего коннектора ограничьте токен проектами,
+              к которым нужен доступ всей команде.
             </li>
           ) : client === "other" ? (
             <li>

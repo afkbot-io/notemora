@@ -97,6 +97,10 @@ class MemberRoleUpdate(Wire):
     role: ProjectRole
 
 
+class ThreadAssigneeUpdate(Wire):
+    assignee_id: UUID | None
+
+
 class TokenCreate(Wire):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     project_ids: list[UUID] = Field(min_length=1, max_length=50)

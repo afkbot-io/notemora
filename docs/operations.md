@@ -119,19 +119,30 @@ Authorization, cookies, пароли и одноразовые ссылки в �
 
 ## Общий вход через Keycloak
 
-По умолчанию доступен прямой вход. Для дополнительного входа используйте
-существующий realm Gitmora и отдельный закрытый OIDC-клиент `notemora`.
-Укажите серверу `REVIEW_KEYCLOAK_ISSUER`, `REVIEW_KEYCLOAK_CLIENT_ID`
-и `REVIEW_KEYCLOAK_CLIENT_SECRET`. Issuer заканчивается путём realm,
-например `https://gitmora.example.com/auth/realms/gitmora`.
-Зарегистрируйте точный URL возврата
-`${REVIEW_WEB_ORIGIN}/api/auth/keycloak/callback` с доменом этого кабинета.
-В клиенте включите Authorization Code, PKCE S256 и подпись ID token RS256.
-Настройте прокси так, чтобы у URL возврата не записывалась строка запроса.
-Примените штатные миграции базы перед запуском. [Настройка realm Gitmora](https://github.com/afkbot-io/gitmora/blob/main/docs/identity-hosting.md#общий-вход-для-notemora-ucaselab-и-tasktopia)
+1. В существующем realm Gitmora добавьте клиент `notemora` типа OpenID Connect.
+   Включите **Client authentication** и **Standard flow**, выберите PKCE **S256**
+   и подпись ID token **RS256**. В **Valid redirect URIs** добавьте точный адрес
+   `${REVIEW_WEB_ORIGIN}/api/auth/keycloak/callback` с доменом кабинета.
+2. Откройте `<адрес realm>/.well-known/openid-configuration` и скопируйте
+   значение `issuer`. Заполните три переменные в приватном файле окружения.
+
+   ```ini
+   REVIEW_KEYCLOAK_ISSUER=https://gitmora.example.com/auth/realms/gitmora
+   REVIEW_KEYCLOAK_CLIENT_ID=notemora
+   REVIEW_KEYCLOAK_CLIENT_SECRET=<секрет из вкладки Credentials>
+   ```
+
+3. Примените миграции, перезапустите кабинет и проверьте
+   `GET /api/auth/keycloak` с ожидаемым ответом `{"enabled":true}`.
+   На экране входа появится «Войти через Keycloak». Исключите строку запроса
+   URL возврата из журналов прокси.
 
 При первом входе через Keycloak подтвердите пароль существующего аккаунта
 Notemora. Привязка использует точную пару issuer и subject из проверенного
 ID token. Проекты, роли и история остаются у исходного аккаунта. Прямой
 вход доступен и при недоступности Keycloak. Для отключения Keycloak уберите
 все три переменные из окружения приложения.
+
+Удалённый MCP продолжает использовать персональный токен Notemora. Создайте
+его в разделе «Токены» после входа и выберите нужные проекты и полномочия.
+[Настройка клиента в Keycloak](https://www.keycloak.org/docs/latest/server_admin/index.html)

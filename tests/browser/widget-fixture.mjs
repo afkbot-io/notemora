@@ -116,6 +116,10 @@ async function mockService(
               ]
             : [],
         });
+      if (dashboard && url.pathname === "/api/projects/synthetic-ui/members")
+        return route.fulfill({ json: [{ ...account.user, role: "member" }] });
+      if (dashboard && url.pathname === "/api/v1/projects/synthetic-ui/sites")
+        return route.fulfill({ json: [] });
       if (url.pathname === "/api/auth/authorize") {
         expect(request.postDataJSON()).toMatchObject({
           projectId: "synthetic-ui",

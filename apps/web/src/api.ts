@@ -23,6 +23,9 @@ export const projectRoleLabels: Record<ProjectRole, string> = {
   owner: "Администратор проекта",
 };
 export const projectRoleOptions = ["guest", "member", "owner"] as const;
+export const projectMemberSchema = userSchema.extend({
+  role: projectRoleSchema,
+});
 
 export function canManageProject(role: ProjectRole): boolean {
   return role !== "guest";
@@ -64,6 +67,7 @@ export const attachmentSchema = z.object({
 });
 export const threadSchema = z.object({
   id: z.string(),
+  assignee: z.object({ id: z.string(), name: z.string() }).nullish(),
   context: z.object({
     pageTitle: z.string(),
     pageKey: z.string(),
@@ -92,6 +96,7 @@ export const threadSchema = z.object({
 });
 export type Me = z.infer<typeof meSchema>;
 export type Project = z.infer<typeof projectSchema>;
+export type ProjectMember = z.infer<typeof projectMemberSchema>;
 export type Thread = z.infer<typeof threadSchema>;
 export type CommentMark = "fixed" | "confirmed";
 export type User = z.infer<typeof userSchema>;

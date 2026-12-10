@@ -53,6 +53,140 @@ test.beforeEach(async ({ context }) => {
   });
 });
 
+test("администратор удаляет проект после подтверждения", async ({ page }) => {
+  let deleted = false;
+  await page.route(`${origin}/api/projects`, (route) =>
+    route.fulfill({ json: deleted ? [] : [project] }),
+  );
+  await page.route(`${origin}/api/projects/${projectId}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    deleted = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(`${origin}/projects`);
+  const card = page.getByRole("article").filter({ hasText: project.name });
+  await card.getByRole("button", { name: "Настроить" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Удалить проект" })
+    .click();
+  const confirm = page.getByRole("dialog", { name: "Удалить проект" });
+  await expect(confirm.getByText(/сайты и обсуждения/)).toBeVisible();
+  expect(deleted).toBe(false);
+  await confirm.getByRole("button", { name: "Удалить проект" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Нет проектов" }),
+  ).toBeVisible();
+  expect(deleted).toBe(true);
+});
+
+test("обсуждения сгруппированы по сайтам и фильтруются по ответственному", async ({
+  page,
+}) => {
+  const alex = {
+    id: "7b9d1c04-28ce-4a96-bc20-91829f679a04",
+    name: "Алексей",
+    email: "alex@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+    role: "member",
+  };
+  const stamp = "2026-12-10T09:00:00Z";
+  const makeThread = (id, siteName, label) => ({
+    id,
+    context: {
+      surface: "site",
+      siteId: "site-" + id,
+      siteName,
+      pageTitle: "Главная",
+      pageKey: "/",
+      build: "v1",
+    },
+    anchor: { label, selector: "main" },
+    assignee: null,
+    comments: [
+      {
+        id: "comment-" + id,
+        body: "Комментарий · " + label,
+        author: { id: alex.id, name: alex.name },
+        createdAt: stamp,
+        expiresAt: stamp,
+        canDelete: true,
+        captureState: "none",
+        attachments: [],
+      },
+    ],
+  });
+  const first = makeThread("first", "Прототип корзины", "Цена");
+  const second = makeThread("second", "Прототип каталога", "Карточка");
+  const prefix = `${origin}/api/v1/projects/${projectId}/threads`;
+  await page.route(`${origin}/api/projects/${projectId}/members`, (route) =>
+    route.fulfill({ json: [alex] }),
+  );
+  await page.route(`${prefix}?**`, (route) => {
+    const filter = new URL(route.request().url()).searchParams.get("assignee");
+    return route.fulfill({
+      json: {
+        threads: filter
+          ? [first, second].filter(({ assignee }) =>
+              filter === "unassigned" ? !assignee : assignee?.id === filter,
+            )
+          : [first, second],
+        nextCursor: null,
+      },
+    });
+  });
+  await page.route(`${prefix}/first/assignee`, (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    expect(route.request().postDataJSON()).toEqual({ assigneeId: alex.id });
+    first.assignee = { id: alex.id, name: alex.name };
+    return route.fulfill({ json: first });
+  });
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.goto(origin);
+  const list = page.getByRole("region", { name: "Обсуждения", exact: true });
+  await expect(
+    list.getByRole("heading", { name: "Прототип корзины" }),
+  ).toBeVisible();
+  await expect(
+    list.getByRole("heading", { name: "Прототип каталога" }),
+  ).toBeVisible();
+  await list.getByRole("button", { name: /Цена/ }).click();
+  await page
+    .getByRole("combobox", { name: "Ответственный", exact: true })
+    .selectOption(alex.id);
+  await expect(
+    list.getByRole("button", { name: /Цена.*Алексей/ }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Фильтр по ответственному" })
+    .selectOption(alex.id);
+  await expect(page).toHaveURL(new RegExp(`assignee=${alex.id}`));
+  await page.reload();
+  await expect(
+    page.getByRole("combobox", { name: "Фильтр по ответственному" }),
+  ).toHaveValue(alex.id);
+  await expect(
+    list.getByRole("heading", { name: "Прототип каталога" }),
+  ).toHaveCount(0);
+  await expect(
+    list.getByRole("heading", { name: "Прототип корзины" }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Фильтр по ответственному" })
+    .selectOption("unassigned");
+  await expect(
+    list.getByRole("heading", { name: "Прототип корзины" }),
+  ).toHaveCount(0);
+  await expect(
+    list.getByRole("heading", { name: "Прототип каталога" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+});
+
 test("действия на карточке проекта помещаются при ширине 320 пикселей", async ({
   page,
 }) => {

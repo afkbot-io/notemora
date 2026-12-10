@@ -178,6 +178,9 @@ class Thread(Base):
     anchor_digest: Mapped[str] = mapped_column(String(64))
     context: Mapped[dict] = mapped_column(JSONB)
     anchor: Mapped[dict] = mapped_column(JSONB)
+    assignee_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -201,8 +204,8 @@ class Comment(Base):
 class Attachment(Base):
     __tablename__ = "attachments"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
-    project_id: Mapped[str] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    project_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), index=True
     )
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     comment_id: Mapped[str | None] = mapped_column(

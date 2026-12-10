@@ -4,17 +4,15 @@ import { z } from "zod";
 import {
   canManageProject,
   message,
+  projectMemberSchema,
   projectRoleLabels,
   projectRoleOptions,
-  projectRoleSchema,
   projectSchema,
   request,
-  userSchema,
 } from "./api";
 import type { Project, ProjectRole } from "./api";
 import { Empty, Modal, Notice } from "./ui";
 
-const projectMemberSchema = userSchema.extend({ role: projectRoleSchema });
 const projectMembersSchema = z.array(projectMemberSchema);
 
 export function ProjectRoleSelect({
@@ -53,6 +51,7 @@ export function Projects({
 }) {
   const [editing, setEditing] = useState<Project | "new" | null>(null);
   const [members, setMembers] = useState<Project | null>(null);
+  const [deleting, setDeleting] = useState<Project | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -74,6 +73,22 @@ export function Projects({
       );
       await reload();
       setEditing(null);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function removeProject() {
+    if (!deleting || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await request(`/projects/${deleting.id}`, z.undefined(), {
+        method: "DELETE",
+      });
+      setDeleting(null);
+      await reload();
     } catch (error) {
       setError(message(error));
     } finally {
@@ -144,7 +159,9 @@ export function Projects({
       {editing && (
         <Modal
           title={editing === "new" ? "Новый проект" : "Настройки проекта"}
-          close={() => setEditing(null)}
+          close={() => {
+            if (!busy) setEditing(null);
+          }}
         >
           <form onSubmit={submit}>
             <label>
@@ -176,6 +193,51 @@ export function Projects({
               Сохранить
             </button>
           </form>
+          {editing !== "new" && editing.role === "owner" && (
+            <div className="project-delete">
+              <button
+                type="button"
+                className="danger"
+                disabled={busy}
+                onClick={() => {
+                  setError("");
+                  setDeleting(editing);
+                  setEditing(null);
+                }}
+              >
+                Удалить проект
+              </button>
+            </div>
+          )}
+        </Modal>
+      )}
+      {deleting && (
+        <Modal
+          title="Удалить проект"
+          close={() => {
+            if (!busy) setDeleting(null);
+          }}
+        >
+          <p>Проект «{deleting.name}», его сайты и обсуждения будут удалены.</p>
+          {error && <Notice>{error}</Notice>}
+          <div className="card-actions">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setDeleting(null)}
+              autoFocus
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              className="danger"
+              disabled={busy}
+              onClick={() => void removeProject()}
+            >
+              {busy ? "Удаляем…" : "Удалить проект"}
+            </button>
+          </div>
         </Modal>
       )}
       {members && (

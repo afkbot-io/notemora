@@ -16,7 +16,8 @@ from .auth import (
     require_project_team,
     user_json,
 )
-from .models import Credential, Invitation, Membership, Project, ProjectOrigin, User
+from .models import Credential, Invitation, Membership, Project, ProjectOrigin, Thread, User
+from .roles import can_manage_project
 from .schemas import (
     MemberCreate,
     MemberRoleUpdate,
@@ -79,9 +80,9 @@ def edit_project(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
+    project = db.get(Project, project_id, with_for_update=True)
     role = project_role(db, principal, project_id)
     require_project_team(role)
-    project = db.get(Project, project_id)
     project.name = body.name
 
     db.execute(delete(ProjectOrigin).where(ProjectOrigin.project_id == project_id))
@@ -91,12 +92,34 @@ def edit_project(
     return project_json(db, project, role)
 
 
-def lock_project_access(db: Session, principal: Principal, project_id: str) -> None:
+def lock_project_access(db: Session, principal: Principal, project_id: str) -> Project:
     """Сериализует изменения членства и проверяет полномочия после получения блокировки."""
-    if db.get(Project, project_id, with_for_update=True) is None:
+    project = db.get(Project, project_id, with_for_update=True)
+    if project is None:
         raise HTTPException(404, "Проект недоступен")
     if project_role(db, principal, project_id) != "owner":
         raise HTTPException(403, "Нужны права администратора проекта")
+    return project
+
+
+@router.delete("/projects/{project_id}", status_code=204)
+def remove_project(
+    project_id: str,
+    principal: Principal = Depends(cabinet),
+    db: Session = Depends(db_session),
+):
+    """Закрывает проект и его сайты. Строки снимков остаются до фоновой очистки файлов."""
+    project = lock_project_access(db, principal, project_id)
+    db.delete(project)
+    db.commit()
+
+
+def clear_assignments(db: Session, project_id: str, user_id: str) -> None:
+    db.execute(
+        update(Thread)
+        .where(Thread.project_id == project_id, Thread.assignee_id == user_id)
+        .values(assignee_id=None)
+    )
 
 
 def check_role_change(principal: Principal, user_id: str, role: str) -> None:
@@ -113,6 +136,7 @@ def members(
         select(User, Membership.role)
         .join(Membership, Membership.user_id == User.id)
         .where(Membership.project_id == project_id)
+        .order_by(User.name, User.id)
     )
     return [{**user_json(user), "role": role} for user, role in rows]
 
@@ -136,6 +160,8 @@ def add_member(
             index_elements=[Membership.project_id, Membership.user_id], set_={"role": body.role}
         )
     )
+    if not can_manage_project(body.role):
+        clear_assignments(db, project_id, user.id)
     db.commit()
     return {**user_json(user), "role": body.role}
 
@@ -154,6 +180,8 @@ def edit_member_role(
         raise HTTPException(404, "Участник недоступен")
     check_role_change(principal, user_id, body.role)
     membership.role = body.role
+    if not can_manage_project(body.role):
+        clear_assignments(db, project_id, user_id)
     db.commit()
     return {**user_json(db.get(User, user_id)), "role": body.role}
 
@@ -172,6 +200,7 @@ def remove_member(
     if user_id == principal.user.id:
         raise HTTPException(409, "Нельзя удалить себя из проекта")
     db.delete(membership)
+    clear_assignments(db, project_id, user_id)
     db.commit()
 
 
@@ -227,6 +256,7 @@ def user_state(
         raise HTTPException(409, "Для этого аккаунта изменение недоступно")
     if not body.active:
         db.execute(update(Credential).where(Credential.user_id == user.id).values(revoked=True))
+        db.execute(update(Thread).where(Thread.assignee_id == user.id).values(assignee_id=None))
     user.active = body.active
     db.commit()
     return user_json(user)
