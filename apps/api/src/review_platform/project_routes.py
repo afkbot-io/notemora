@@ -16,6 +16,7 @@ from .auth import (
     require_project_team,
     user_json,
 )
+from .group_access import effective_memberships, effective_role
 from .models import Credential, Invitation, Membership, Project, ProjectOrigin, Thread, User
 from .roles import can_manage_project
 from .schemas import (
@@ -36,15 +37,16 @@ def project_json(project: Project, role: str, origins: list[str]) -> dict:
 
 @router.get("/projects")
 def projects(principal: Principal = Depends(authenticate), db: Session = Depends(db_session)):
-    role = literal("owner") if principal.user.owner else Membership.role
+    role = literal("owner") if principal.user.owner else effective_memberships.c.role
     query = (
         select(Project, role, ProjectOrigin.origin)
         .outerjoin(ProjectOrigin)
         .order_by(Project.name, Project.id, ProjectOrigin.origin)
     )
     if not principal.user.owner:
-        query = query.join(Membership, Membership.project_id == Project.id).where(
-            Membership.user_id == principal.user.id
+        access = effective_memberships.c
+        query = query.join(effective_memberships, access.project_id == Project.id).where(
+            access.user_id == principal.user.id
         )
     if principal.limits_projects:
         query = query.where(Project.id.in_(principal.credential.project_ids))
@@ -113,6 +115,9 @@ def remove_project(
 
 
 def clear_assignments(db: Session, project_id: str, user_id: str) -> None:
+    db.flush()
+    if can_manage_project(effective_role(db, project_id, user_id) or ""):
+        return
     db.execute(
         update(Thread)
         .where(Thread.project_id == project_id, Thread.assignee_id == user_id)
@@ -125,18 +130,31 @@ def check_role_change(principal: Principal, user_id: str, role: str) -> None:
         raise HTTPException(409, "Свою роль администратора проекта менять нельзя")
 
 
+def project_member_json(user: User, role: str, direct_role: str | None) -> dict:
+    return {
+        **user_json(user),
+        "role": direct_role or role,
+        "effectiveRole": role,
+        "direct": direct_role is not None,
+    }
+
+
 @router.get("/projects/{project_id}/members")
 def members(
     project_id: str, principal: Principal = Depends(cabinet), db: Session = Depends(db_session)
 ):
     require_project_team(project_role(db, principal, project_id))
+    access = effective_memberships.c
     rows = db.execute(
-        select(User, Membership.role)
-        .join(Membership, Membership.user_id == User.id)
-        .where(Membership.project_id == project_id)
+        select(User, Membership.role, access.role)
+        .join(effective_memberships, access.user_id == User.id)
+        .outerjoin(
+            Membership, (Membership.user_id == User.id) & (Membership.project_id == project_id)
+        )
+        .where(access.project_id == project_id)
         .order_by(User.name, User.id)
     )
-    return [{**user_json(user), "role": role} for user, role in rows]
+    return [project_member_json(user, role, direct_role) for user, direct_role, role in rows]
 
 
 @router.post("/projects/{project_id}/members", status_code=201)
@@ -160,8 +178,10 @@ def add_member(
     )
     if not can_manage_project(body.role):
         clear_assignments(db, project_id, user.id)
+    role = effective_role(db, project_id, user.id) or body.role
+    result = project_member_json(user, role, body.role)
     db.commit()
-    return {**user_json(user), "role": body.role}
+    return result
 
 
 @router.patch("/projects/{project_id}/members/{user_id}")
@@ -180,8 +200,10 @@ def edit_member_role(
     membership.role = body.role
     if not can_manage_project(body.role):
         clear_assignments(db, project_id, user_id)
+    role = effective_role(db, project_id, user_id) or body.role
+    result = project_member_json(db.get(User, user_id), role, body.role)
     db.commit()
-    return {**user_json(db.get(User, user_id)), "role": body.role}
+    return result
 
 
 @router.delete("/projects/{project_id}/members/{user_id}", status_code=204)

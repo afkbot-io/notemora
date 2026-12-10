@@ -200,7 +200,9 @@ export function Discussions({
           setRoster({
             projectId: actualId,
             members: members.filter(
-              (member) => member.active && canManageProject(member.role),
+              (member) =>
+                member.active &&
+                canManageProject(member.effectiveRole ?? member.role),
             ),
           });
       })

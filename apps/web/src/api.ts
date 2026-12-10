@@ -25,6 +25,8 @@ export const projectRoleLabels: Record<ProjectRole, string> = {
 export const projectRoleOptions = ["guest", "member", "owner"] as const;
 export const projectMemberSchema = userSchema.extend({
   role: projectRoleSchema,
+  effectiveRole: projectRoleSchema.optional(),
+  direct: z.boolean().optional(),
 });
 
 export function canManageProject(role: ProjectRole): boolean {

@@ -11,7 +11,8 @@ from pwdlib import PasswordHash
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from .models import Credential, Invitation, Membership, Project, User
+from .group_access import effective_role
+from .models import Credential, Invitation, Project, User
 from .roles import can_manage_project
 from .sites import active_site, sandbox_review_path
 from .time import utcnow
@@ -135,10 +136,10 @@ def project_role(db: Session, principal: Principal, project_id: str) -> str:
         raise HTTPException(404, "Проект недоступен")
     if principal.user.owner:
         return "owner"
-    membership = db.get(Membership, (project_id, principal.user.id))
-    if membership is None:
+    role = effective_role(db, project_id, principal.user.id)
+    if role is None:
         raise HTTPException(404, "Проект недоступен")
-    return membership.role
+    return role
 
 
 def require_project_team(role: str) -> None:

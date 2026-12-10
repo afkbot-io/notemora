@@ -12,6 +12,7 @@ import {
 } from "./api";
 import type { Project, ProjectRole } from "./api";
 import { Empty, Modal, Notice } from "./ui";
+import { ParticipantGroups } from "./ParticipantGroups";
 
 const projectMembersSchema = z.array(projectMemberSchema);
 
@@ -265,6 +266,7 @@ export function Members({
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState("");
   const [editing, setEditing] = useState("");
+  const [showGroups, setShowGroups] = useState(false);
   async function remove(id: string) {
     setBusy(true);
     setError("");
@@ -329,86 +331,139 @@ export function Members({
   }
   return (
     <Modal title={"Участники · " + project.name} close={close}>
-      {rows.map((row) => (
-        <div className="person-row" key={row.id}>
-          <div>
-            <strong>{row.name}</strong>
-            <span className="muted">{row.email}</span>
-          </div>
-          <span className="badge">
-            {projectRoleLabels[row.owner ? "owner" : row.role]}
-          </span>
-          {project.role === "owner" && row.id !== userId && !row.owner && (
-            <div className="inline-actions">
-              {removing === row.id ? (
-                <>
-                  <button
-                    disabled={busy}
-                    className="danger"
-                    onClick={() => void remove(row.id)}
-                  >
-                    Удалить из проекта
-                  </button>
-                  <button disabled={busy} onClick={() => setRemoving("")}>
-                    Отмена
-                  </button>
-                </>
-              ) : editing === row.id ? (
-                <form onSubmit={(event) => void saveRole(event, row.id)}>
-                  <ProjectRoleSelect role={row.role} />
-                  <div className="inline-actions">
-                    <button disabled={busy} className="primary">
-                      Сохранить роль
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setEditing("")}
-                    >
-                      Отмена
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      setError("");
-                      setRemoving("");
-                      setEditing(row.id);
-                    }}
-                  >
-                    Сменить роль
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      setEditing("");
-                      setRemoving(row.id);
-                    }}
-                  >
-                    Удалить
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      ))}
       {project.role === "owner" && (
-        <form className="form-divider" onSubmit={submit}>
-          <label>
-            Email участника
-            <input name="email" type="email" required />
-          </label>
-          <ProjectRoleSelect />
-          <button disabled={busy} className="primary full">
-            Сохранить участника
+        <div
+          className="inline-actions participant-tabs"
+          role="group"
+          aria-label="Доступ к проекту"
+        >
+          <button
+            type="button"
+            className={!showGroups ? "primary" : undefined}
+            aria-pressed={!showGroups}
+            onClick={() => setShowGroups(false)}
+          >
+            Участники
           </button>
-        </form>
+          <button
+            type="button"
+            className={showGroups ? "primary" : undefined}
+            aria-pressed={showGroups}
+            onClick={() => setShowGroups(true)}
+          >
+            Группы
+          </button>
+        </div>
       )}
-      {error && <Notice>{error}</Notice>}
+      {showGroups ? (
+        <ParticipantGroups
+          key={project.id}
+          projectId={project.id}
+          onAccessChange={() => {
+            void reload().catch((error) => setError(message(error)));
+          }}
+        />
+      ) : (
+        <>
+          {rows.map((row) => (
+            <div className="person-row" key={row.id}>
+              <div>
+                <strong>{row.name}</strong>
+                <span className="muted">{row.email}</span>
+              </div>
+              <span className="badge">
+                {
+                  projectRoleLabels[
+                    row.owner ? "owner" : (row.effectiveRole ?? row.role)
+                  ]
+                }
+              </span>
+              {row.direct === false && (
+                <small className="muted">Через группу</small>
+              )}
+              {row.direct !== false &&
+                row.effectiveRole &&
+                row.effectiveRole !== row.role && (
+                  <small className="muted">
+                    Напрямую · {projectRoleLabels[row.role]}
+                  </small>
+                )}
+              {project.role === "owner" &&
+                row.id !== userId &&
+                !row.owner &&
+                row.direct !== false && (
+                  <div className="inline-actions">
+                    {removing === row.id ? (
+                      <>
+                        <button
+                          disabled={busy}
+                          className="danger"
+                          onClick={() => void remove(row.id)}
+                        >
+                          Удалить из проекта
+                        </button>
+                        <button disabled={busy} onClick={() => setRemoving("")}>
+                          Отмена
+                        </button>
+                      </>
+                    ) : editing === row.id ? (
+                      <form onSubmit={(event) => void saveRole(event, row.id)}>
+                        <ProjectRoleSelect role={row.role} />
+                        <div className="inline-actions">
+                          <button disabled={busy} className="primary">
+                            Сохранить роль
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setEditing("")}
+                          >
+                            Отмена
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            setError("");
+                            setRemoving("");
+                            setEditing(row.id);
+                          }}
+                        >
+                          Сменить роль
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            setEditing("");
+                            setRemoving(row.id);
+                          }}
+                        >
+                          Удалить
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+            </div>
+          ))}
+          {project.role === "owner" && (
+            <form className="form-divider" onSubmit={submit}>
+              <label>
+                Email участника
+                <input name="email" type="email" required />
+              </label>
+              <ProjectRoleSelect />
+              <button disabled={busy} className="primary full">
+                Сохранить участника
+              </button>
+            </form>
+          )}
+          {error && <Notice>{error}</Notice>}
+        </>
+      )}
     </Modal>
   );
 }
