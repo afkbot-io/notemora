@@ -24,7 +24,15 @@ from .auth import (
     user_json,
 )
 from .keycloak_routes import link_after_password
-from .models import AuthorizationCode, Credential, Invitation, LoginAttempt, ProjectOrigin, User
+from .models import (
+    AuthorizationCode,
+    Credential,
+    Invitation,
+    LoginAttempt,
+    Membership,
+    ProjectOrigin,
+    User,
+)
 from .roles import can_manage_project
 from .schemas import Activate, Authorize, Exchange, Login, TokenCreate
 from .time import utcnow
@@ -266,6 +274,7 @@ def token_json(row: Credential) -> dict:
         "id": row.id,
         "name": row.name,
         "projectIds": row.project_ids,
+        "projectAccess": row.project_access,
         "scopes": row.scopes,
         "expiresAt": row.expires_at,
         "createdAt": row.created_at,
@@ -282,8 +291,17 @@ def create_token(
     projects = sorted({str(value) for value in body.project_ids})
     roles = [project_role(db, principal, project_id) for project_id in projects]
     scopes = sorted(set(body.scopes))
-    if "sites:publish" in scopes and not any(can_manage_project(role) for role in roles):
-        raise HTTPException(403, "Выберите хотя бы один проект, где вы можете публиковать сайты")
+    if "sites:publish" in scopes:
+        if body.project_access == "all":
+            roles = (
+                ["owner"]
+                if principal.user.owner
+                else db.scalars(
+                    select(Membership.role).where(Membership.user_id == principal.user.id)
+                )
+            )
+        if not any(can_manage_project(role) for role in roles):
+            raise HTTPException(403, "Нужен доступ хотя бы к одному проекту с правом публикации")
     if "comments:write" in scopes and "comments:read" not in scopes:
         raise HTTPException(422, "Запись комментариев требует также разрешение чтения")
     raw = secret("rv_pat_")
@@ -293,6 +311,7 @@ def create_token(
         kind="pat",
         name=body.name,
         project_ids=projects,
+        project_access=body.project_access,
         scopes=scopes,
         expires_at=utcnow() + timedelta(days=body.expires_in_days),
     )

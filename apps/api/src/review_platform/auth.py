@@ -42,6 +42,12 @@ class Principal:
     credential: Credential
     cookie: bool
 
+    @property
+    def limits_projects(self) -> bool:
+        return not self.cookie and not (
+            self.credential.kind == "pat" and self.credential.project_access == "all"
+        )
+
 
 def authenticate(request: Request, db: Session = Depends(db_session)) -> Principal:
     """Проверяет отзыв/TTL/аккаунт при каждом запросе; cookie-записи требуют CSRF."""
@@ -123,7 +129,7 @@ def require_scope(principal: Principal, scope: str) -> None:
 
 def project_role(db: Session, principal: Principal, project_id: str) -> str:
     """Проверяет и область токена, и актуальное членство. Чужие ID отвечают 404."""
-    if not principal.cookie and project_id not in principal.credential.project_ids:
+    if principal.limits_projects and project_id not in principal.credential.project_ids:
         raise HTTPException(404, "Проект недоступен")
     if db.get(Project, project_id) is None:
         raise HTTPException(404, "Проект недоступен")

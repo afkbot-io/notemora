@@ -121,7 +121,7 @@ export function App() {
     sites: "Сайты",
     projects: "Проекты",
     people: "Участники",
-    tokens: "Токены",
+    tokens: "Доступ агенту",
   };
   async function logout() {
     try {

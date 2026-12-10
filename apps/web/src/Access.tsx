@@ -20,6 +20,9 @@ const expirationDate = new Intl.DateTimeFormat("ru", {
 export function Tokens({ projects }: { projects: Project[] }) {
   const [tokens, setTokens] = useState<Token[]>([]);
   const [creating, setCreating] = useState(false);
+  const [projectAccess, setProjectAccess] = useState<"selected" | "all">(
+    "selected",
+  );
   const [secret, setSecret] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,8 +38,11 @@ export function Tokens({ projects }: { projects: Project[] }) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
-    const projectIds = data.getAll("projects");
-    if (projectIds.length === 0 || projectIds.length > 50) {
+    const projectIds = projectAccess === "all" ? [] : data.getAll("projects");
+    if (
+      projectAccess === "selected" &&
+      (projectIds.length === 0 || projectIds.length > 50)
+    ) {
       setError(
         projectIds.length === 0
           ? "Выберите хотя бы один проект"
@@ -49,7 +55,8 @@ export function Tokens({ projects }: { projects: Project[] }) {
       data.has("publish") &&
       !projects.some(
         (project) =>
-          projectIds.includes(project.id) && canManageProject(project.role),
+          (projectAccess === "all" || projectIds.includes(project.id)) &&
+          canManageProject(project.role),
       )
     ) {
       setError("Выберите хотя бы один проект, где вы можете публиковать сайты");
@@ -66,6 +73,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
           body: {
             name: data.get("name"),
             projectIds,
+            projectAccess,
             scopes: [
               "comments:read",
               "screenshots:read",
@@ -106,9 +114,9 @@ export function Tokens({ projects }: { projects: Project[] }) {
           <h2 id="token-title">Персональные токены</h2>
           <button
             className="primary"
-            disabled={!projects.length}
             onClick={() => {
               setError("");
+              setProjectAccess(projects.length ? "selected" : "all");
               setCreating(true);
             }}
           >
@@ -128,13 +136,15 @@ export function Tokens({ projects }: { projects: Project[] }) {
                   <div>
                     <h3>{token.name}</h3>
                     <span className="table-sub">
-                      {token.projectIds
-                        .map(
-                          (id) =>
-                            projects.find((p) => p.id === id)?.name ??
-                            "Проект недоступен",
-                        )
-                        .join(", ")}
+                      {token.projectAccess === "all"
+                        ? "Все доступные проекты"
+                        : token.projectIds
+                            .map(
+                              (id) =>
+                                projects.find((p) => p.id === id)?.name ??
+                                "Проект недоступен",
+                            )
+                            .join(", ")}
                     </span>
                   </div>
                   <div>
@@ -225,13 +235,46 @@ export function Tokens({ projects }: { projects: Project[] }) {
               />
             </label>
             <fieldset>
-              <legend>Проекты</legend>
-              {projects.map((project) => (
-                <label className="check" key={project.id}>
-                  <input type="checkbox" name="projects" value={project.id} />
-                  {project.name}
-                </label>
-              ))}
+              <legend>Доступ к проектам</legend>
+              <label className="check">
+                <input
+                  type="radio"
+                  name="projectAccess"
+                  value="selected"
+                  checked={projectAccess === "selected"}
+                  onChange={() => setProjectAccess("selected")}
+                  disabled={!projects.length}
+                />
+                Выбранные проекты
+              </label>
+              <label className="check">
+                <input
+                  type="radio"
+                  name="projectAccess"
+                  value="all"
+                  checked={projectAccess === "all"}
+                  onChange={() => setProjectAccess("all")}
+                />
+                Все доступные проекты
+              </label>
+              {projectAccess === "all" ? (
+                <p className="muted small">
+                  Доступ меняется вместе с вашим членством и ролью в проектах.
+                </p>
+              ) : (
+                <div className="agent-project-list">
+                  {projects.map((project) => (
+                    <label className="check" key={project.id}>
+                      <input
+                        type="checkbox"
+                        name="projects"
+                        value={project.id}
+                      />
+                      {project.name}
+                    </label>
+                  ))}
+                </div>
+              )}
             </fieldset>
             <p className="muted small">
               Токен даёт доступ к чтению комментариев и снимков в выбранных
@@ -250,13 +293,21 @@ export function Tokens({ projects }: { projects: Project[] }) {
               </label>
             )}
             <label>
-              Срок действия
-              <select name="days" defaultValue="30">
-                <option value="7">7 дней</option>
-                <option value="30">30 дней</option>
-                <option value="90">90 дней</option>
-                <option value="365">365 дней</option>
-              </select>
+              Срок действия в днях
+              <input
+                name="days"
+                type="number"
+                inputMode="numeric"
+                required
+                min={1}
+                max={365}
+                step={1}
+                defaultValue={30}
+                aria-describedby="agent-token-lifetime"
+              />
+              <span className="muted small" id="agent-token-lifetime">
+                От 1 до 365 дней
+              </span>
             </label>
             {error && <Notice>{error}</Notice>}
             <button disabled={busy} className="primary full">

@@ -501,6 +501,16 @@ td button {
 .mcp-skill {
   margin-top: 10px;
 }
+.agent-project-list {
+  max-height: 12rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.agent-project-list .check,
+.token-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .token-section {
   margin-top: 24px;
 }

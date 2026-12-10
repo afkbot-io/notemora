@@ -6,7 +6,15 @@ from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from .roles import ProjectRole
@@ -103,9 +111,18 @@ class ThreadAssigneeUpdate(Wire):
 
 class TokenCreate(Wire):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-    project_ids: list[UUID] = Field(min_length=1, max_length=50)
+    project_access: Literal["selected", "all"] = "selected"
+    project_ids: list[UUID] = Field(default_factory=list, max_length=50)
     scopes: list[Scope] = Field(min_length=1, max_length=len(get_args(Scope)))
-    expires_in_days: int = Field(default=30, ge=1, le=365)
+    expires_in_days: StrictInt = Field(default=30, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def check_project_access(self):
+        if self.project_access == "all" and self.project_ids:
+            raise ValueError("Для доступа ко всем проектам список проектов должен быть пустым")
+        if self.project_access == "selected" and not self.project_ids:
+            raise ValueError("Выберите хотя бы один проект")
+        return self
 
 
 class Authorize(Wire):

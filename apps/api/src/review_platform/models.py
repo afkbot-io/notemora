@@ -74,6 +74,13 @@ class Membership(Base):
 
 class Credential(Base):
     __tablename__ = "credentials"
+    __table_args__ = (
+        CheckConstraint(
+            "project_access = 'selected' OR "
+            "(project_access = 'all' AND kind = 'pat' AND project_ids = '[]'::jsonb)",
+            name="ck_credentials_project_access",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     digest: Mapped[str] = mapped_column(String(64), unique=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -81,6 +88,7 @@ class Credential(Base):
     name: Mapped[str] = mapped_column(String(100), default="")
     csrf: Mapped[str] = mapped_column(String(100), default="")
     project_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    project_access: Mapped[str] = mapped_column(String(8), server_default="selected")
     scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
     origin: Mapped[str] = mapped_column(String(400), default="")
     site_id: Mapped[str | None] = mapped_column(String(36))

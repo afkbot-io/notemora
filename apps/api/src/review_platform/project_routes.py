@@ -54,7 +54,7 @@ def projects(principal: Principal = Depends(authenticate), db: Session = Depends
                 select(Membership.project_id).where(Membership.user_id == principal.user.id)
             )
         )
-    if not principal.cookie:
+    if principal.limits_projects:
         query = query.where(Project.id.in_(principal.credential.project_ids))
     return [project_json(db, row, project_role(db, principal, row.id)) for row in db.scalars(query)]
 

@@ -41,6 +41,7 @@ export const tokenSchema = z.object({
   id: z.string(),
   name: z.string(),
   projectIds: z.array(z.string()),
+  projectAccess: z.enum(["selected", "all"]).default("selected"),
   scopes: z.array(z.string()),
   createdAt: z.string(),
   expiresAt: z.string(),

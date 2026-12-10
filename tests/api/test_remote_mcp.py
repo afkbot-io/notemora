@@ -178,3 +178,46 @@ def test_rest_create_from_files_and_validate_the_bundle(api, project):
     assert result.status_code == 201, result.text
     assert result.json()["id"] == client.get(prefix + "/sites").json()[0]["id"]
     assert client.post(prefix + "/site-uploads", headers=headers).status_code == 404
+
+
+def test_all_projects_token_follows_membership_and_expires_within_one_year(api, project):
+    from datetime import datetime, timedelta
+
+    owner, app = api
+    member, user_id = new_user(owner, app, "agent-member@example.test")
+    selected = issue(owner, project, ["comments:read"])
+    body = {
+        "name": "Агент команды",
+        "projectAccess": "all",
+        "scopes": ["comments:read"],
+        "expiresInDays": 365,
+    }
+    assert member.post("/api/tokens", json={**body, "expiresInDays": 366}).status_code == 422
+    assert (
+        member.post("/api/tokens", json={**body, "projectIds": [project["id"]]}).status_code == 422
+    )
+    issued = member.post("/api/tokens", json=body)
+    assert issued.status_code == 201, issued.text
+    token = issued.json()
+    assert token["projectAccess"] == "all"
+    assert token["projectIds"] == []
+    assert datetime.fromisoformat(token["expiresAt"]) - datetime.fromisoformat(
+        token["createdAt"]
+    ) <= timedelta(days=365)
+
+    def mcp_projects(credential):
+        result = tool(owner, credential, "list_projects")
+        assert not result.get("isError"), result
+        return {row["id"] for row in result["structuredContent"]["result"]}
+
+    assert mcp_projects(token) == set()
+    future = owner.post("/api/projects", json={"name": "Новый проект"}).json()["id"]
+    route = f"/api/projects/{future}/members"
+    assert (
+        owner.post(route, json={"email": "agent-member@example.test", "role": "member"}).status_code
+        == 201
+    )
+    assert mcp_projects(token) == {future}
+    assert mcp_projects(selected) == {project["id"]}
+    assert owner.delete(f"{route}/{user_id}").status_code == 204
+    assert mcp_projects(token) == set()

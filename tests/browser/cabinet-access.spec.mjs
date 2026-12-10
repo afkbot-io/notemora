@@ -230,7 +230,7 @@ test("прямая ссылка на токены, инструкция и ко�
   });
   await page.goto(`${origin}/tokens`);
   await expect(
-    page.getByRole("heading", { name: "Токены", exact: true }),
+    page.getByRole("heading", { name: "Доступ агенту", exact: true }),
   ).toBeVisible();
   const guide = page.getByRole("link", { name: "Инструкция для агента" });
   await expect(guide).toHaveAttribute("href", "/agents.md");
@@ -534,7 +534,7 @@ test("член команды может публиковать сайты и м
     dialog.getByRole("button", { name: "Сохранить участника" }),
   ).toHaveCount(0);
   await dialog.getByRole("button", { name: "Закрыть" }).click();
-  await page.getByRole("link", { name: "Токены", exact: true }).click();
+  await page.getByRole("link", { name: "Доступ агенту", exact: true }).click();
   await page
     .getByRole("button", { name: "Выпустить токен", exact: true })
     .click();
