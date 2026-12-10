@@ -68,8 +68,23 @@ export const attachmentSchema = z.object({
   contentType: z.string(),
   context: z.record(z.string(), z.unknown()),
 });
+export const siteReviewSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  siteId: z.string(),
+  siteName: z.string(),
+  siteUrl: z.string().url().nullable(),
+  siteVersion: z.number(),
+  startedVersion: z.number(),
+  createdAt: z.string(),
+  closedAt: z.string().nullable(),
+});
+export type SiteReview = z.infer<typeof siteReviewSchema>;
+
 export const threadSchema = z.object({
   id: z.string(),
+  reviewId: z.string().nullish(),
+  reviewClosed: z.boolean().optional(),
   assignee: z.object({ id: z.string(), name: z.string() }).nullish(),
   context: z.object({
     pageTitle: z.string(),
@@ -93,6 +108,7 @@ export const threadSchema = z.object({
       canDelete: z.boolean(),
       canSetStatus: z.boolean().optional(),
       captureState: z.string(),
+      siteVersion: z.number().nullish(),
       attachments: z.array(attachmentSchema),
     }),
   ),

@@ -12,6 +12,7 @@ import {
   threadSchema,
 } from "./api";
 import type { CommentMark, Project, ProjectMember, Site, Thread } from "./api";
+import { SiteReviews } from "./SiteReviews";
 import { sourceName, ThreadGroups } from "./ThreadGroups";
 import { Empty, Notice } from "./ui";
 
@@ -108,13 +109,16 @@ export function Discussions({
     initialSite?.projectId ?? filters.get("project") ?? "",
   );
   const [surface, setSurface] = useState(
-    initialSite
+    initialSite || z.uuid().safeParse(filters.get("review")).success
       ? "site"
       : (z.enum(["app", "storybook", "site"]).safeParse(filters.get("source"))
           .data ?? ""),
   );
   const [siteId, setSiteId] = useState(
     initialSite?.id ?? z.uuid().safeParse(filters.get("site")).data ?? "",
+  );
+  const [reviewId, setReviewId] = useState(
+    z.uuid().safeParse(filters.get("review")).data ?? "",
   );
   const [siteRows, setSiteRows] = useState<Site[]>(
     initialSite ? [initialSite] : [],
@@ -134,7 +138,11 @@ export function Discussions({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const pagesLoaded = useRef(1);
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(
+    z.uuid().safeParse(filters.get("thread")).data ?? "",
+  );
+  const initialThread = useRef(selected);
+  const [archived, setArchived] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [pending, setPending] = useState<
@@ -176,6 +184,7 @@ export function Discussions({
       project: projectId === actualId ? projectId : "",
       source: surface,
       site: surface === "site" ? siteId : "",
+      review: surface === "site" ? reviewId : "",
       assignee: canAssign ? assignee : "",
     };
     for (const [key, value] of Object.entries(values)) {
@@ -183,7 +192,7 @@ export function Discussions({
       else url.searchParams.delete(key);
     }
     if (url.href !== current) history.replaceState(history.state, "", url);
-  }, [actualId, projectId, surface, siteId, canAssign, assignee]);
+  }, [actualId, projectId, surface, siteId, reviewId, canAssign, assignee]);
   useEffect(() => {
     if (!actualId || !canAssign) return;
     const controller = new AbortController();
@@ -280,6 +289,8 @@ export function Discussions({
           const query = new URLSearchParams({ search });
           if (surface) query.set("surface", surface);
           if (surface === "site" && siteId) query.set("siteId", siteId);
+          if (reviewId) query.set("reviewId", reviewId);
+          else if (archived) query.set("archived", "true");
           if (assignee && canAssign) query.set("assignee", assignee);
           if (cursor) query.set("cursor", cursor);
           const data = await request(
@@ -294,7 +305,26 @@ export function Discussions({
           cursor = data.nextCursor;
           count++;
         } while (cursor && count < wanted);
+        const deepLink = initialThread.current;
+        if (
+          deepLink &&
+          !appendCursor &&
+          projectId === actualId &&
+          !loaded.some((thread) => thread.id === deepLink)
+        ) {
+          try {
+            const item = await request(
+              `/v1/projects/${actualId}/threads/${deepLink}`,
+              threadSchema,
+              { signal },
+            );
+            if (!reviewId || item.reviewId === reviewId) loaded.unshift(item);
+          } catch (error) {
+            if (!signal?.aborted) setError(message(error));
+          }
+        }
         if (sequence === latestRequest.current && !signal?.aborted) {
+          initialThread.current = "";
           setThreads((previous) =>
             appendCursor ? [...previous, ...loaded] : loaded,
           );
@@ -316,7 +346,17 @@ export function Discussions({
           setLoading(false);
       }
     },
-    [actualId, search, surface, siteId, assignee, canAssign],
+    [
+      actualId,
+      projectId,
+      search,
+      surface,
+      siteId,
+      reviewId,
+      archived,
+      assignee,
+      canAssign,
+    ],
   );
   useEffect(() => {
     const controller = new AbortController();
@@ -483,6 +523,8 @@ export function Discussions({
           onChange={(event) => {
             setProjectId(event.target.value);
             setSiteId("");
+            setReviewId("");
+            setArchived(false);
             setSiteRows([]);
             setAssignee("");
             setSelected("");
@@ -503,7 +545,11 @@ export function Discussions({
           id="surface-filter"
           disabled={busy}
           value={surface}
-          onChange={(event) => setSurface(event.target.value)}
+          onChange={(event) => {
+            setSurface(event.target.value);
+            setReviewId("");
+            setArchived(false);
+          }}
         >
           <option value="">Все источники</option>
           <option value="app">Приложение</option>
@@ -515,7 +561,10 @@ export function Discussions({
             aria-label="Сайт"
             value={siteId}
             disabled={busy}
-            onChange={(event) => setSiteId(event.target.value)}
+            onChange={(event) => {
+              setSiteId(event.target.value);
+              setReviewId("");
+            }}
           >
             <option value="">Все сайты</option>
             {siteRows.map((site) => (
@@ -556,6 +605,19 @@ export function Discussions({
           {loading ? "Загрузка…" : "Обновить"}
         </button>
       </div>
+      {surface === "site" && (
+        <SiteReviews
+          key={actualId + ":" + siteId}
+          projectId={actualId}
+          siteId={siteId}
+          reviewId={reviewId}
+          canManage={canAssign}
+          select={setReviewId}
+          archived={archived}
+          setArchived={setArchived}
+          refresh={() => load()}
+        />
+      )}
       {error && <Notice>{error}</Notice>}
       {surface === "site" && siteError && <Notice>{siteError}</Notice>}
       <div
@@ -608,7 +670,9 @@ export function Discussions({
                 <h2 ref={detailTitle} tabIndex={-1}>
                   {thread.anchor.label}
                 </h2>
-                {canAssign && roster?.projectId === actualId ? (
+                {canAssign &&
+                !thread.reviewClosed &&
+                roster?.projectId === actualId ? (
                   <div className="thread-assignee">
                     <label htmlFor="thread-assignee">Ответственный</label>
                     <select
@@ -642,6 +706,17 @@ export function Discussions({
                 )}
                 {canAssign && rosterError && <Notice>{rosterError}</Notice>}
                 <div className="detail-meta">
+                  {thread.reviewId && thread.reviewId !== reviewId && (
+                    <button
+                      className="text-button"
+                      onClick={() => {
+                        setSurface("site");
+                        setReviewId(thread.reviewId ?? "");
+                      }}
+                    >
+                      Открыть проверку
+                    </button>
+                  )}
                   {thread.context.build && (
                     <span>Сборка {thread.context.build}</span>
                   )}
@@ -672,6 +747,11 @@ export function Discussions({
                   >
                     <header>
                       <strong>{comment.author.name}</strong>
+                      {comment.siteVersion && (
+                        <span className="muted small">
+                          Версия {comment.siteVersion}
+                        </span>
+                      )}
                       <time dateTime={comment.createdAt}>
                         {date(comment.createdAt)}
                       </time>
@@ -706,7 +786,10 @@ export function Discussions({
                           mark === "fixed"
                             ? fixed
                             : comment.status === "confirmed";
-                        if (comment.canSetStatus === false) {
+                        if (
+                          thread.reviewClosed ||
+                          comment.canSetStatus === false
+                        ) {
                           return comment.status === mark ? (
                             <span className="badge" key={mark}>
                               {label}
@@ -734,7 +817,7 @@ export function Discussions({
                           </button>
                         );
                       })}
-                      {!comment.parentCommentId && (
+                      {!thread.reviewClosed && !comment.parentCommentId && (
                         <button
                           className="text-button"
                           disabled={busy}
@@ -778,59 +861,61 @@ export function Discussions({
                   </article>
                 ))}
               </div>
-              <form
-                className="reply-form"
-                onSubmit={(event) => void reply(event)}
-              >
-                <div className="inline-actions">
-                  <label htmlFor="reply-body">
-                    {replyTo
-                      ? `Ответ на комментарий · ${replyTo.author.name}`
-                      : "Ответить в обсуждении"}
-                  </label>
-                  {replyTo && (
-                    <button
-                      type="button"
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() => {
-                        setReplyTarget("");
-                        replyInput.current?.focus();
-                      }}
-                    >
-                      Отменить ответ
-                    </button>
-                  )}
-                </div>
-                {replyTo && <p className="reply-quote">{replyTo.body}</p>}
-                <textarea
-                  ref={replyInput}
-                  id="reply-body"
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  maxLength={4000}
-                  rows={3}
-                  placeholder="Ответ"
-                  required
-                  disabled={busy}
-                />
-                <label className="file-label">
-                  Добавить снимок
-                  <input
-                    key={key}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
+              {!thread.reviewClosed && (
+                <form
+                  className="reply-form"
+                  onSubmit={(event) => void reply(event)}
+                >
+                  <div className="inline-actions">
+                    <label htmlFor="reply-body">
+                      {replyTo
+                        ? `Ответ на комментарий · ${replyTo.author.name}`
+                        : "Ответить в обсуждении"}
+                    </label>
+                    {replyTo && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() => {
+                          setReplyTarget("");
+                          replyInput.current?.focus();
+                        }}
+                      >
+                        Отменить ответ
+                      </button>
+                    )}
+                  </div>
+                  {replyTo && <p className="reply-quote">{replyTo.body}</p>}
+                  <textarea
+                    ref={replyInput}
+                    id="reply-body"
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    maxLength={4000}
+                    rows={3}
+                    placeholder="Ответ"
+                    required
                     disabled={busy}
-                    onChange={(event) =>
-                      setFile(event.target.files?.[0] ?? null)
-                    }
                   />
-                </label>
-                {file && <span className="small muted">{file.name}</span>}
-                <button className="primary" disabled={busy || !draft.trim()}>
-                  {pending === "reply" ? "Отправка…" : "Отправить ответ"}
-                </button>
-              </form>
+                  <label className="file-label">
+                    Добавить снимок
+                    <input
+                      key={key}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={busy}
+                      onChange={(event) =>
+                        setFile(event.target.files?.[0] ?? null)
+                      }
+                    />
+                  </label>
+                  {file && <span className="small muted">{file.name}</span>}
+                  <button className="primary" disabled={busy || !draft.trim()}>
+                    {pending === "reply" ? "Отправка…" : "Отправить ответ"}
+                  </button>
+                </form>
+              )}
             </>
           ) : threads.length ? (
             <Empty title="Выберите обсуждение" />

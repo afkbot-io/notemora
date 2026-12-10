@@ -30,6 +30,7 @@ from .models import (
     Credential,
     Invitation,
     LoginAttempt,
+    Project,
     ProjectOrigin,
     User,
 )
@@ -289,7 +290,20 @@ def create_token(
 ):
     """Показывает PAT один раз. Полномочия не превышают текущие права владельца."""
     projects = sorted({str(value) for value in body.project_ids})
-    roles = [project_role(db, principal, project_id) for project_id in projects]
+    roles = []
+    if projects:
+        if principal.user.owner:
+            accessible = db.scalars(select(Project.id).where(Project.id.in_(projects))).all()
+            roles = ["owner"] * len(accessible)
+        else:
+            access = effective_memberships.c
+            roles = db.scalars(
+                select(access.role).where(
+                    access.user_id == principal.user.id, access.project_id.in_(projects)
+                )
+            ).all()
+        if len(roles) != len(projects):
+            raise HTTPException(404, "Проект недоступен")
     scopes = sorted(set(body.scopes))
     if "sites:publish" in scopes:
         if body.project_access == "all":

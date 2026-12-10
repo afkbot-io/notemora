@@ -24,13 +24,16 @@ const Tokens = lazy(() =>
 const Discussions = lazy(() =>
   import("./Discussions").then((m) => ({ default: m.Discussions })),
 );
+const Notifications = lazy(() => import("./Notifications"));
 const Sites = lazy(() => import("./Sites").then((m) => ({ default: m.Sites })));
 const SiteViewer = lazy(() =>
   import("./SiteViewer").then((m) => ({ default: m.SiteViewer })),
 );
-type Tab = "threads" | "sites" | "projects" | "people" | "tokens";
+type Tab =
+  "threads" | "notifications" | "sites" | "projects" | "people" | "tokens";
 const tabPaths = {
   threads: "/",
+  notifications: "/notifications",
   sites: "/sites",
   projects: "/projects",
   people: "/people",
@@ -38,12 +41,20 @@ const tabPaths = {
 } satisfies Record<Tab, string>;
 const labels: Record<Tab, string> = {
   threads: "Обсуждения",
+  notifications: "Уведомления",
   sites: "Сайты",
   projects: "Проекты",
   people: "Участники",
   tokens: "Доступ агенту",
 };
-const tabs: Tab[] = ["threads", "sites", "projects", "people", "tokens"];
+const tabs: Tab[] = [
+  "threads",
+  "notifications",
+  "sites",
+  "projects",
+  "people",
+  "tokens",
+];
 
 function currentTab() {
   const path = location.pathname.replace(/\/$/, "") || "/";
@@ -212,9 +223,6 @@ export function App() {
           <div>
             <h1>{labels[tab]}</h1>
           </div>
-          {tab === "threads" && (
-            <span className="retention">Комментарии хранятся 7 дней</span>
-          )}
         </header>
         {error && <Notice>{error}</Notice>}
         <Suspense fallback={<p role="status">Загружаем раздел…</p>}>
@@ -225,6 +233,7 @@ export function App() {
               openProjects={() => openTab("projects")}
             />
           )}
+          {tab === "notifications" && <Notifications />}
           {tab === "sites" && (
             <Sites
               projects={projects}

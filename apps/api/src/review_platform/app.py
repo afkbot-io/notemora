@@ -200,6 +200,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(group_router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)
+    from .notification_routes import router as notification_router
+    from .site_review_routes import router as site_review_router
+
+    app.include_router(site_review_router)
+    app.include_router(notification_router)
     app.router.routes.append(Route("/mcp", RemoteMcp(), methods=["GET", "POST", "DELETE"]))
 
     @app.get("/healthz")
@@ -256,6 +261,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/authorize")
         @app.get("/sites", include_in_schema=False)
         @app.get("/sites/{site_path:path}", include_in_schema=False)
+        @app.get("/notifications", include_in_schema=False)
         @app.get("/projects", include_in_schema=False)
         @app.get("/people", include_in_schema=False)
         @app.get("/tokens", include_in_schema=False)

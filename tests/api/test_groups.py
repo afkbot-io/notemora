@@ -1,5 +1,8 @@
 """Доступ по группе проверяется так же, как прямое назначение."""
 
+from uuid import uuid4
+
+from .conftest import new_comment
 from .test_sites import new_user, publish
 
 
@@ -47,3 +50,40 @@ def test_reusable_group_roles_and_immediate_revocation(api, project):
     }
     assert publish(user, other).status_code == 404
     assert publish(user, project).status_code == 201
+
+
+def test_notification_is_private_and_disappears_when_group_access_is_removed(api, project):
+    admin, app = api
+    member, user_id = new_user(admin, app, "notification-member@example.test")
+    path = f"/api/projects/{project['id']}"
+    group_id = admin.post(path + "/groups", json={"name": "Проверка уведомлений"}).json()["id"]
+    members = f"{path}/groups/{group_id}/members"
+    assert (
+        admin.put(
+            members, json={"email": "notification-member@example.test", "role": "member"}
+        ).status_code
+        == 200
+    )
+    assert admin.put(f"{path}/groups/{group_id}", json={"role": "member"}).status_code == 200
+    prefix = f"/api/v1/projects/{project['id']}/threads"
+    item = member.post(prefix, json=new_comment()).json()
+    thread = f"{prefix}/{item['id']}"
+    assert admin.patch(thread + "/assignee", json={"assigneeId": user_id}).status_code == 200
+    reply = {
+        "requestId": str(uuid4()),
+        "parentCommentId": item["comments"][0]["id"],
+        "body": "Ответ",
+    }
+    assert admin.post(thread + "/comments", json=reply).status_code == 201
+    assert admin.post(thread + "/comments", json=reply).status_code == 201
+    assert admin.get("/api/notifications").json() == []
+    rows = member.get("/api/notifications").json()
+    assert [row["kind"] for row in rows] == ["comment", "assigned"]
+    assert all(row["threadId"] == item["id"] and row["readAt"] is None for row in rows)
+    action = f"/api/notifications/{rows[0]['id']}/read"
+    assert admin.post(action).status_code == 404
+    assert member.post(action).status_code == 204
+    assert member.get("/api/notifications").json()[0]["readAt"]
+    assert admin.delete(f"{members}/{user_id}").status_code == 204
+    assert member.get("/api/notifications").json() == []
+    assert member.post(action).status_code == 404

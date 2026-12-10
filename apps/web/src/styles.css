@@ -452,6 +452,15 @@ td button {
 .action-link:hover {
   background: #f1f4fb;
 }
+.action-link.primary {
+  justify-content: center;
+  background: #315bdf;
+  border-color: #315bdf;
+  color: white;
+}
+.action-link.primary:hover {
+  background: #244bc7;
+}
 .copy-control {
   display: inline-grid;
   justify-items: start;

@@ -15,7 +15,7 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
   useEffect(() => {
     if (activating) history.replaceState(null, "", "/activate");
   }, [activating]);
-  const [keycloak, setKeycloak] = useState(false);
+  const [keycloak, setKeycloak] = useState<boolean | null>(null);
   const target = new URL(location.href);
   const keycloakStatus = target.searchParams.get("keycloak");
   target.searchParams.delete("keycloak");
@@ -27,7 +27,10 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
       signal: controller.signal,
     })
       .then(({ enabled }) => setKeycloak(enabled))
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError("Не удалось загрузить настройки входа");
+      });
     return () => controller.abort();
   }, [activating]);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -77,80 +80,80 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
           </p>
         )}
         {keycloakStatus === "failed" && !activating && (
-          <Notice>
-            Не удалось войти через Keycloak. Повторите попытку или войдите по
-            паролю.
-          </Notice>
+          <Notice>Не удалось войти через Keycloak. Попробуйте ещё раз.</Notice>
         )}
         {keycloakStatus === "denied" && !activating && (
           <Notice>
             Для этого аккаунта в Keycloak не выдан доступ к Notemora.
           </Notice>
         )}
-        <form onSubmit={submit}>
-          {!activating && (
+        {(activating || keycloak === false || linking) && (
+          <form onSubmit={submit}>
+            {!activating && (
+              <label>
+                Email
+                <input
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  required
+                  autoFocus
+                />
+              </label>
+            )}
             <label>
-              Email
+              {activating ? "Новый пароль" : "Пароль"}
               <input
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-                autoFocus
-              />
-            </label>
-          )}
-          <label>
-            {activating ? "Новый пароль" : "Пароль"}
-            <input
-              name="password"
-              type="password"
-              autoComplete={activating ? "new-password" : "current-password"}
-              required
-              minLength={activating ? 12 : 1}
-              maxLength={128}
-              autoFocus={activating}
-            />
-          </label>
-          {activating && (
-            <label>
-              Повторите пароль
-              <input
-                name="repeat"
+                name="password"
                 type="password"
-                autoComplete="new-password"
+                autoComplete={activating ? "new-password" : "current-password"}
                 required
-                minLength={12}
+                minLength={activating ? 12 : 1}
+                maxLength={128}
+                autoFocus={activating}
               />
             </label>
-          )}
-          {error && <Notice>{error}</Notice>}
-          <button
-            className="primary full"
-            disabled={busy || (activating && !activation.current)}
-          >
-            {busy
-              ? "Подождите…"
-              : activating
-                ? "Активировать и войти"
-                : linking
-                  ? "Связать аккаунт и войти"
-                  : "Войти"}
-          </button>
-        </form>
-        {keycloak && !activating && (
+            {activating && (
+              <label>
+                Повторите пароль
+                <input
+                  name="repeat"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  minLength={12}
+                />
+              </label>
+            )}
+            {error && <Notice>{error}</Notice>}
+            <button
+              className="primary full"
+              disabled={busy || (activating && !activation.current)}
+            >
+              {busy
+                ? "Подождите…"
+                : activating
+                  ? "Активировать и войти"
+                  : linking
+                    ? "Связать аккаунт и войти"
+                    : "Войти"}
+            </button>
+          </form>
+        )}
+        {!activating &&
+          keycloak === null &&
+          (error ? <Notice>{error}</Notice> : <p role="status">Загрузка…</p>)}
+        {keycloak && !activating && !linking && (
           <a
-            className="action-link full"
+            className="action-link primary full"
             href={
-              linking
-                ? target.pathname + target.search + target.hash
-                : "/api/auth/keycloak/login?" +
-                  new URLSearchParams({
-                    returnTo: target.pathname + target.search + target.hash,
-                  })
+              "/api/auth/keycloak/login?" +
+              new URLSearchParams({
+                returnTo: target.pathname + target.search + target.hash,
+              })
             }
           >
-            {linking ? "Войти без привязки" : "Войти через Keycloak"}
+            Войти через Keycloak
           </a>
         )}
         {activating && <p className="auth-help">От 12 символов.</p>}
