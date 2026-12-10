@@ -24,6 +24,8 @@ export function Tokens({ projects }: { projects: Project[] }) {
     "selected",
   );
   const [secret, setSecret] = useState("");
+  const [projectSearch, setProjectSearch] = useState("");
+  const [read, setRead] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState("");
@@ -51,6 +53,16 @@ export function Tokens({ projects }: { projects: Project[] }) {
       form.querySelector<HTMLInputElement>('input[name="projects"]')?.focus();
       return;
     }
+    const scopes = [
+      ...(read ? ["comments:read"] : []),
+      ...(data.has("screenshots") ? ["screenshots:read"] : []),
+      ...(read && data.has("write") ? ["comments:write"] : []),
+      ...(data.has("publish") ? ["sites:publish"] : []),
+    ];
+    if (!scopes.length) {
+      setError("Выберите разрешение");
+      return;
+    }
     if (
       data.has("publish") &&
       !projects.some(
@@ -74,12 +86,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
             name: data.get("name"),
             projectIds,
             projectAccess,
-            scopes: [
-              "comments:read",
-              "screenshots:read",
-              ...(data.get("write") ? ["comments:write"] : []),
-              ...(data.get("publish") ? ["sites:publish"] : []),
-            ],
+            scopes,
             expiresInDays: Number(data.get("days")),
           },
         },
@@ -117,6 +124,8 @@ export function Tokens({ projects }: { projects: Project[] }) {
             onClick={() => {
               setError("");
               setProjectAccess(projects.length ? "selected" : "all");
+              setProjectSearch("");
+              setRead(true);
               setCreating(true);
             }}
           >
@@ -257,41 +266,71 @@ export function Tokens({ projects }: { projects: Project[] }) {
                 />
                 Все доступные проекты
               </label>
-              {projectAccess === "all" ? (
-                <p className="muted small">
-                  Доступ меняется вместе с вашим членством и ролью в проектах.
-                </p>
-              ) : (
-                <div className="agent-project-list">
-                  {projects.map((project) => (
-                    <label className="check" key={project.id}>
+              {projectAccess === "selected" && (
+                <>
+                  {projects.length > 8 && (
+                    <label>
+                      Поиск проектов
                       <input
-                        type="checkbox"
-                        name="projects"
-                        value={project.id}
+                        type="search"
+                        value={projectSearch}
+                        onChange={(event) =>
+                          setProjectSearch(event.target.value)
+                        }
                       />
-                      {project.name}
                     </label>
-                  ))}
-                </div>
+                  )}
+                  <div className="agent-project-list">
+                    {projects.map((project) => (
+                      <label
+                        className="check"
+                        key={project.id}
+                        style={
+                          project.name
+                            .toLocaleLowerCase()
+                            .includes(projectSearch.trim().toLocaleLowerCase())
+                            ? undefined
+                            : { display: "none" }
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          name="projects"
+                          value={project.id}
+                        />
+                        {project.name}
+                      </label>
+                    ))}
+                  </div>
+                </>
               )}
             </fieldset>
-            <p className="muted small">
-              Токен даёт доступ к чтению комментариев и снимков в выбранных
-              проектах. Члены команды и администраторы также могут менять
-              отметки с правом записи.
-            </p>
-            <label className="check">
-              <input type="checkbox" name="write" />
-              Ответы на комментарии
-            </label>
-            {projects.some((project) => canManageProject(project.role)) && (
+            <fieldset>
+              <legend>Разрешения</legend>
               <label className="check">
-                <input type="checkbox" name="publish" />
-                Публикация сайтов в выбранных проектах, где вы член команды или
-                администратор
+                <input
+                  type="checkbox"
+                  checked={read}
+                  onChange={(event) => setRead(event.target.checked)}
+                />
+                Чтение комментариев
               </label>
-            )}
+              <label className="check">
+                <input type="checkbox" name="screenshots" defaultChecked />
+                Просмотр снимков
+              </label>
+              <label className="check">
+                <input type="checkbox" name="write" disabled={!read} />
+                Ответы на комментарии
+              </label>
+              {projects.some((project) => canManageProject(project.role)) && (
+                <label className="check">
+                  <input type="checkbox" name="publish" />
+                  Публикация сайтов в выбранных проектах, где у вас есть право
+                  публикации
+                </label>
+              )}
+            </fieldset>
             <label>
               Срок действия в днях
               <input

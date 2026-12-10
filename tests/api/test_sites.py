@@ -3,6 +3,7 @@
 import io
 from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -373,3 +374,43 @@ def test_invite_to_missing_project_creates_no_account(api):
     )
     assert rejected.status_code == 404
     assert admin.post("/api/users", json=invite).status_code == 201
+
+
+def test_site_review_closes_and_the_next_comment_starts_another(sandbox_api, project):
+    browser, _ = sandbox_api
+    base = f"/api/v1/projects/{project['id']}"
+    site = publish(browser, project).json()
+    _, assets, _ = open_site(browser, site)
+    access = widget(browser, assets)
+    initial = new_comment()
+    initial["context"].update(surface="site", pageKey="/", url=ORIGIN + "/")
+    saved = browser.post(base + "/threads", json=initial, headers=access)
+    assert saved.status_code == 201
+    thread = saved.json()
+    review_id = thread["reviewId"]
+    reviews = base + "/reviews"
+    renamed = browser.patch(reviews + "/" + review_id, json={"name": "Корзина"})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "Корзина"
+    assert publish(browser, project, site_id=site["id"]).status_code == 200
+    current = browser.get(reviews, params={"siteId": site["id"]}).json()["items"][0]
+    assert (current["startedVersion"], current["siteVersion"]) == (1, 2)
+    assert browser.post(reviews + "/" + review_id + "/close").status_code == 200
+    assert browser.get(base + "/threads", headers=access).json()["threads"] == []
+    archived = browser.get(base + "/threads", params={"reviewId": review_id}).json()["threads"]
+    assert [row["id"] for row in archived] == [thread["id"]]
+    reply = {"requestId": str(uuid4()), "body": "Ответ после закрытия"}
+    assert (
+        browser.post(
+            base + f"/threads/{thread['id']}/comments", json=reply, headers=access
+        ).status_code
+        == 409
+    )
+    assert (
+        browser.post(base + "/threads", json=initial, headers=access).json()["id"] == thread["id"]
+    )
+    second = browser.post(
+        base + "/threads", json={**initial, "requestId": str(uuid4())}, headers=access
+    )
+    assert second.status_code == 201
+    assert second.json()["reviewId"] != review_id
+    assert second.json()["id"] != thread["id"]

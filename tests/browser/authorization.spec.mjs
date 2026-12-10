@@ -66,7 +66,7 @@ test("rejects an authorization callback without a matching attempt", async ({
   expect(exchanges).toHaveLength(0);
 });
 
-test("предлагает общий вход рядом с паролем и сохраняет возврат к виджету", async ({
+test("показывает один способ входа и сохраняет возврат к виджету", async ({
   page,
   context,
 }) => {
@@ -76,15 +76,19 @@ test("предлагает общий вход рядом с паролем и �
     keycloakEnabled: true,
   });
   await panel.getByRole("button", { name: "Войти", exact: true }).click();
-  const link = page.getByRole("link", { name: "Войти через Keycloak" });
-  await expect(link).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Войти", exact: true }),
-  ).toBeVisible();
-  const href = new URL(await link.getAttribute("href"), service);
-  expect(href.searchParams.get("returnTo")).toBe(
-    new URL(page.url()).pathname +
-      new URL(page.url()).search +
-      new URL(page.url()).hash,
+  const button = page.getByRole("button", { name: "Войти через Keycloak" });
+  await expect(button).toBeVisible();
+  await expect(page.getByLabel("Пароль", { exact: true })).toHaveCount(0);
+  const target = new URL(page.url());
+  const request = page.waitForRequest(
+    (value) => new URL(value.url()).pathname === "/api/auth/keycloak/login",
+  );
+  await page.route(service + "/api/auth/keycloak/login?*", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await button.click();
+  const url = new URL((await request).url());
+  expect(url.searchParams.get("returnTo")).toBe(
+    target.pathname + target.search + target.hash,
   );
 });

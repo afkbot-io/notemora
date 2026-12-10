@@ -451,6 +451,7 @@ def grant_widget(view_id: UUID, request: Request, db: Session = Depends(db_sessi
         user_id=session.user_id,
         kind="widget",
         site_id=site.id,
+        site_version=site.version,
         parent_id=session.parent_id,
         origin=session.origin,
         project_ids=[site.project_id],

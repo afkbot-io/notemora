@@ -154,11 +154,6 @@ export function ParticipantGroups({
   return (
     <section className="participant-groups" aria-labelledby={id + "-title"}>
       <h3 id={id + "-title"}>{"Группы участников"}</h3>
-      <p className="muted">
-        {
-          "Подключайте одну группу к нескольким проектам. Изменения состава действуют во всех подключённых проектах."
-        }
-      </p>
       {loadError && <Notice>{loadError}</Notice>}
       {loadError && (
         <button type="button" onClick={() => setRevision((value) => value + 1)}>
@@ -186,17 +181,13 @@ export function ParticipantGroups({
                 </option>
                 {groups.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.role ? "" + item.name + " · подключена" : item.name}
+                    {item.role ? item.name + " · подключена" : item.name}
                   </option>
                 ))}
               </select>
             </label>
           ) : (
-            <p className="muted">
-              {
-                "Нет групп. Создайте первую, чтобы выдать доступ нескольким участникам."
-              }
-            </p>
+            <p className="muted">{"Нет групп"}</p>
           ))}
         {groups && (
           <details open={groups.length === 0 || undefined}>
@@ -290,7 +281,7 @@ export function ParticipantGroups({
                   <p role="status">{"Загрузка участников…"}</p>
                 )}
                 {members?.length === 0 && (
-                  <p className="muted">{"В группе пока нет участников."}</p>
+                  <p className="muted">{"Нет участников в группе"}</p>
                 )}
                 {members?.map((member) => (
                   <div key={member.id} className="group-member">

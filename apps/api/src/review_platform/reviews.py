@@ -16,13 +16,15 @@ from .models import (
     Operation,
     ProjectOrigin,
     PublishedSite,
+    ReviewNotification,
+    SiteReview,
     Thread,
     User,
     identifier,
 )
 from .roles import can_manage_project
 from .schemas import CreateThread, Reply
-from .sites import purge_sites
+from .sites import SITE_TTL, purge_sites
 from .storage import Storage
 from .time import utcnow
 
@@ -79,6 +81,18 @@ def threads_json(db: Session, threads: list[Thread], principal: Principal, role:
     )
     can_write = principal.cookie or "comments:write" in principal.credential.scopes
     can_moderate = can_manage_project(role)
+    review_ids = {thread.review_id for thread in threads if thread.review_id}
+    closed = (
+        set(
+            db.scalars(
+                select(SiteReview.id).where(
+                    SiteReview.id.in_(review_ids), SiteReview.closed_at.is_not(None)
+                )
+            )
+        )
+        if review_ids
+        else set()
+    )
     for row, name in rows:
         by_thread.setdefault(row.thread_id, []).append(
             {
@@ -92,12 +106,15 @@ def threads_json(db: Session, threads: list[Thread], principal: Principal, role:
                 "canDelete": can_write and (row.user_id == principal.user.id or can_moderate),
                 "canSetStatus": can_write and can_moderate,
                 "captureState": row.capture_state,
+                "siteVersion": row.site_version,
                 "attachments": by_comment.get(row.id, []),
             }
         )
     return [
         {
             "id": thread.id,
+            "reviewId": thread.review_id,
+            "reviewClosed": thread.review_id in closed,
             "context": thread.context,
             "anchor": thread.anchor,
             "assignee": (
@@ -143,6 +160,26 @@ def safe_context(db: Session, project_id: str, context: dict, principal: Princip
             raise HTTPException(422, "Адрес страницы не относится к проекту")
         context = {**context, "url": urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))}
     return context
+
+
+def open_site_review(db: Session, site: PublishedSite, site_version: int) -> SiteReview:
+    review = db.scalar(
+        select(SiteReview)
+        .where(SiteReview.site_id == site.id, SiteReview.closed_at.is_(None))
+        .with_for_update()
+    )
+    if review is None:
+        review = SiteReview(site_id=site.id, name=site.name, started_version=site_version)
+        db.add(review)
+        db.flush()
+    return review
+
+
+def require_open_review(db: Session, review_id: str | None) -> None:
+    if review_id is not None:
+        review = db.get(SiteReview, review_id, with_for_update=True)
+        if review and review.closed_at:
+            raise HTTPException(409, "Проверка закрыта")
 
 
 def add_message(
@@ -199,14 +236,17 @@ def add_message(
             raise HTTPException(404, "Обсуждение недоступно")
         return thread
     operation = db.get(Operation, operation_id)
+    site_version = principal.credential.site_version
+    parent = None
     if thread_id:
-        thread = db.scalar(
-            select(Thread)
-            .where(
-                Thread.id == thread_id, Thread.project_id == project_id, visible_thread(principal)
-            )
-            .with_for_update()
+        query = select(Thread).where(
+            Thread.id == thread_id, Thread.project_id == project_id, visible_thread(principal)
         )
+        thread = db.scalar(query)
+        if thread is None:
+            raise HTTPException(404, "Обсуждение недоступно")
+        require_open_review(db, thread.review_id)
+        thread = db.scalar(query.with_for_update())
         if thread is None or not db.scalar(
             select(exists().where(Comment.thread_id == thread.id, Comment.expires_at > utcnow()))
         ):
@@ -231,24 +271,52 @@ def add_message(
         context = safe_context(db, project_id, data["context"], principal)
         if (context["surface"] == "site") != bool(site_id):
             raise HTTPException(422, "Контекст сайта должен быть создан его виджетом")
+        review = None
         if site_id:
-            site = db.get(PublishedSite, site_id)
+            site = db.scalar(
+                select(PublishedSite)
+                .where(
+                    PublishedSite.id == site_id,
+                    PublishedSite.project_id == project_id,
+                    PublishedSite.expires_at > utcnow(),
+                )
+                .with_for_update()
+            )
+            if site is None:
+                raise HTTPException(404, "Сайт недоступен")
+            site_version = site_version or site.version
+            review = open_site_review(db, site, site_version)
             context.update(
                 siteName=site.name,
-                build=f"v{site.version}",
+                build=f"v{site_version}",
                 url=context["url"] or principal.credential.origin + "/",
             )
         anchor = data["anchor"]
+        anchor_key = anchor["key"]
+        anchor_digest = digest(f"{site_id}\0{anchor_key}" if site_id else anchor_key)
+        selected_thread = None
+        if review is not None:
+            selected_thread = db.scalar(
+                select(Thread)
+                .where(
+                    Thread.review_id == review.id,
+                    Thread.page_key == context["pageKey"],
+                    Thread.anchor_digest == anchor_digest,
+                )
+                .with_for_update()
+            )
+            anchor_digest = digest(f"{review.id}\0{anchor_key}")
         values = dict(
             id=identifier(),
             project_id=project_id,
             surface=context["surface"],
             page_key=context["pageKey"],
-            anchor_digest=digest(f"{site_id}\0{anchor['key']}" if site_id else anchor["key"]),
+            anchor_digest=anchor_digest,
+            review_id=review.id if review else None,
             context=context,
             anchor=anchor,
         )
-        thread = db.scalar(
+        thread = selected_thread or db.scalar(
             insert(Thread)
             .values(**values)
             .on_conflict_do_update(
@@ -287,13 +355,21 @@ def add_message(
         body=payload.body,
         parent_comment_id=parent_id,
         capture_state=payload.capture_state,
-        expires_at=utcnow() + TTL,
+        site_version=site_version,
+        expires_at=utcnow() + (SITE_TTL if thread.review_id else TTL),
     )
     db.add(comment)
     db.flush()
     for row in files:
         row.state = "linked"
         row.comment_id = comment.id
+    recipients = {thread.assignee_id, parent.user_id if parent else None}
+    for recipient in recipients - {None, principal.user.id}:
+        db.add(
+            ReviewNotification(
+                user_id=recipient, thread_id=thread.id, comment_id=comment.id, kind="comment"
+            )
+        )
     operation.comment_id = comment.id
     operation.expires_at = comment.expires_at
     db.commit()

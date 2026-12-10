@@ -8,10 +8,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -128,6 +130,7 @@ class Credential(Base):
     scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
     origin: Mapped[str] = mapped_column(String(400), default="")
     site_id: Mapped[str | None] = mapped_column(String(36))
+    site_version: Mapped[int | None] = mapped_column(Integer)
     parent_id: Mapped[str | None] = mapped_column(
         ForeignKey("credentials.id", ondelete="CASCADE"), nullable=True
     )
@@ -190,6 +193,26 @@ class PublishedSite(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class SiteReview(Base):
+    __tablename__ = "site_reviews"
+    __table_args__ = (
+        Index(
+            "ix_site_reviews_active",
+            "site_id",
+            unique=True,
+            postgresql_where=text("closed_at IS NULL"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    site_id: Mapped[str] = mapped_column(
+        ForeignKey("published_sites.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(160))
+    started_version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PublishedSiteFile(Base):
     __tablename__ = "published_site_files"
     site_id: Mapped[str] = mapped_column(
@@ -220,6 +243,9 @@ class Thread(Base):
     surface: Mapped[str] = mapped_column(String(20))
     page_key: Mapped[str] = mapped_column(String(300))
     anchor_digest: Mapped[str] = mapped_column(String(64))
+    review_id: Mapped[str | None] = mapped_column(
+        ForeignKey("site_reviews.id", ondelete="SET NULL"), index=True
+    )
     context: Mapped[dict] = mapped_column(JSONB)
     anchor: Mapped[dict] = mapped_column(JSONB)
     assignee_id: Mapped[str | None] = mapped_column(
@@ -237,12 +263,27 @@ class Comment(Base):
     thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     body: Mapped[str] = mapped_column(Text)
+    site_version: Mapped[int | None] = mapped_column(Integer)
     # Связь переживает удаление родителя: у ответа собственный срок хранения.
     parent_comment_id: Mapped[str | None] = mapped_column(String(36))
     status: Mapped[str] = mapped_column(String(20), server_default="open")
     capture_state: Mapped[str] = mapped_column(String(20), default="none")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class ReviewNotification(Base):
+    __tablename__ = "review_notifications"
+    __table_args__ = (Index("ix_review_notifications_user_created", "user_id", "created_at", "id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
+    comment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("comments.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Attachment(Base):
