@@ -576,3 +576,38 @@ test("администратор проекта меняет роль гостя
   await editor.getByRole("button", { name: "Сохранить роль" }).click();
   await expect(editor.locator(".badge")).toHaveText("Член команды");
 });
+
+test("ссылка из уведомления сохраняет обсуждение при обновлении", async ({
+  page,
+}) => {
+  const threadId = "8266247e-3c83-4d7b-bf77-f5f840aa4b6f";
+  const prefix = origin + "/api/v1/projects/" + projectId + "/threads";
+  await page.route(prefix + "?**", (route) =>
+    route.fulfill({ json: { threads: [], nextCursor: null } }),
+  );
+  await page.route(prefix + "/" + threadId, (route) =>
+    route.fulfill({
+      json: {
+        id: threadId,
+        context: {
+          surface: "app",
+          pageTitle: "Оформление",
+          pageKey: "/",
+          build: "",
+        },
+        anchor: { label: "Оплата", selector: "#payment" },
+        comments: [],
+      },
+    }),
+  );
+  await page.goto(origin + "/?project=" + projectId + "&thread=" + threadId);
+  const title = page.getByRole("heading", { name: "Оплата", exact: true });
+  await expect(title).toBeVisible();
+  await page.getByRole("button", { name: "Обновить", exact: true }).click();
+  await expect(title).toBeVisible();
+  await page
+    .getByRole("searchbox", { name: "Поиск обсуждений" })
+    .fill("Доставка");
+  await expect(title).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.has("thread")).toBe(false);
+});
