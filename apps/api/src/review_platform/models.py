@@ -72,6 +72,42 @@ class Membership(Base):
     role: Mapped[str] = mapped_column(String(20), default="member")
 
 
+class ParticipantGroup(Base):
+    __tablename__ = "participant_groups"
+    __table_args__ = (UniqueConstraint("owner_id", "normalized_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(120))
+    normalized_name: Mapped[str] = mapped_column(String(360))
+
+
+class GroupMember(Base):
+    __tablename__ = "participant_group_members"
+    __table_args__ = (CheckConstraint("role IN ('guest', 'member')"),)
+
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("participant_groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20))
+
+
+class ProjectGroup(Base):
+    __tablename__ = "project_group_access"
+    __table_args__ = (CheckConstraint("role IN ('guest', 'member')"),)
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("participant_groups.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20))
+
+
 class Credential(Base):
     __tablename__ = "credentials"
     __table_args__ = (

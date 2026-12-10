@@ -23,13 +23,13 @@ from .auth import (
     secret,
     user_json,
 )
+from .group_access import effective_memberships
 from .keycloak_routes import link_after_password
 from .models import (
     AuthorizationCode,
     Credential,
     Invitation,
     LoginAttempt,
-    Membership,
     ProjectOrigin,
     User,
 )
@@ -297,7 +297,9 @@ def create_token(
                 ["owner"]
                 if principal.user.owner
                 else db.scalars(
-                    select(Membership.role).where(Membership.user_id == principal.user.id)
+                    select(effective_memberships.c.role).where(
+                        effective_memberships.c.user_id == principal.user.id
+                    )
                 )
             )
         if not any(can_manage_project(role) for role in roles):

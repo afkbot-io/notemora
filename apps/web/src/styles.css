@@ -916,6 +916,36 @@ dialog form {
   padding-top: 24px;
   margin-top: 20px;
 }
+.participant-tabs {
+  margin-bottom: 16px;
+}
+.participant-groups,
+.group-stack,
+.group-fields,
+.group-form,
+.group-member,
+.group-confirm {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.participant-groups h3 {
+  margin: 0;
+}
+.group-fields {
+  padding: 0;
+  border: 0;
+}
+.group-member,
+.group-stack > .group-form,
+.group-confirm {
+  padding-top: 12px;
+  border-top: 1px solid #e0e6f0;
+}
+.group-form > button,
+.group-fields > button {
+  justify-self: start;
+}
 .break-all {
   overflow-wrap: anywhere;
 }

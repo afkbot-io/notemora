@@ -194,7 +194,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(site_routes.SiteSandboxMiddleware, engine=engine, settings=settings)
     app.include_router(auth_routes.router)
     app.include_router(keycloak_routes.router)
+    from .group_routes import router as group_router
+
     app.include_router(project_routes.router)
+    app.include_router(group_router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)
     app.router.routes.append(Route("/mcp", RemoteMcp(), methods=["GET", "POST", "DELETE"]))

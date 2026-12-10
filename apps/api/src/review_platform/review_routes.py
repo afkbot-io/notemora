@@ -28,10 +28,10 @@ from .auth import (
     require_project_team,
     require_scope,
 )
+from .group_access import effective_role
 from .models import (
     Attachment,
     Comment,
-    Membership,
     Project,
     PublishedSite,
     Thread,
@@ -180,14 +180,9 @@ def set_assignee(
     require_project_team(role)
     user_id = str(body.assignee_id) if body.assignee_id else None
     if user_id is not None:
-        membership = db.get(Membership, (project_id, user_id))
+        member_role = effective_role(db, project_id, user_id)
         target = db.get(User, user_id, with_for_update=True, populate_existing=True)
-        if (
-            not membership
-            or not can_manage_project(membership.role)
-            or not target
-            or not target.active
-        ):
+        if not can_manage_project(member_role or "") or not target or not target.active:
             raise HTTPException(422, "Выберите активного члена команды проекта")
     row = db.scalar(
         select(Thread)
