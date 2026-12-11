@@ -47,6 +47,8 @@ async function mockSite(context, denied = false) {
         <article data-review-id="test-card" data-review-label="Карточка анализа"
           style="width:450px;padding:24px;border:1px solid">
           <h2>Анализ крови</h2><p>Результат за <strong>1 день</strong></p>
+          <ul><li><strong>Подготовка.</strong> Прийти натощак.</li>
+          <li>Записаться на приём.</li></ul>
         </article><script>
           parent.postMessage({type:"notemora:site-route",path:"/guide?mode=demo#intro"},"${origin}");
         </script>
@@ -150,7 +152,7 @@ test("комментарий в sandbox привязан к вложенному
   await page.goto(origin + pagePath);
   const frame = page.frameLocator("iframe");
   const widget = frame.locator("[data-review-widget]");
-  const target = frame.locator("article strong");
+  const target = frame.locator("article p strong");
   await widget.getByRole("button", { name: /^Комментарии/ }).click();
   await widget.getByRole("button", { name: /Выбрать блок/ }).click();
   await target.hover();
@@ -178,6 +180,59 @@ test("комментарий в sandbox привязан к вложенному
     context: { surface: "site" },
   });
   await expect(widget.getByText(body, { exact: true })).toBeVisible();
+});
+
+test("заголовок и пункт списка выбираются через стрелки рядом с рамкой", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context);
+  await page.goto(origin + pagePath);
+  const frame = page.frameLocator("iframe");
+  const widget = frame.locator("[data-review-widget]");
+  const preview = widget.locator('[data-review-highlight="pick"]');
+  const controls = widget.getByRole("group", { name: "Уточнить элемент" });
+  const parent = controls.getByRole("button", { name: "Родительский элемент" });
+  const child = controls.getByRole("button", { name: "Дочерний элемент" });
+  const confirm = controls.getByRole("button", {
+    name: "Подтвердить выбор элемента",
+  });
+  const card = frame.locator("article");
+  const heading = card.getByRole("heading", { name: "Анализ крови" });
+  const item = card.getByRole("listitem").first();
+  const lead = item.locator("strong");
+
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget.getByRole("button", { name: /Выбрать блок/ }).click();
+  await heading.hover();
+  await expectAligned(preview, heading);
+  await parent.click();
+  await expectAligned(preview, card);
+  await child.click();
+  await expectAligned(preview, heading);
+  await lead.hover();
+  await expectAligned(preview, lead);
+  await parent.click();
+  await expectAligned(preview, item);
+  await confirm.click();
+  await expectAligned(
+    widget.locator('[data-review-highlight="selected"]'),
+    item,
+  );
+
+  await widget
+    .getByRole("textbox", { name: "Комментарий" })
+    .fill("Проверить пункт");
+  const submitted = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && request.url().endsWith("/threads"),
+  );
+  await widget.getByRole("button", { name: "Отправить" }).click();
+  expect((await submitted).postDataJSON().anchor).toMatchObject({
+    key: '[data-review-id="test-card"] > ul > li:nth-of-type(1)',
+    selector: '[data-review-id="test-card"] > ul > li:nth-of-type(1)',
+    label: "<li>",
+  });
 });
 
 test("без доступа показывает отказ и не открывает фрейм", async ({

@@ -94,6 +94,9 @@ const iconPaths = {
     "M8 3H4a1 1 0 0 0-1 1v4 M16 3h4a1 1 0 0 1 1 1v4 M21 16v4a1 1 0 0 1-1 1h-4 M8 21H4a1 1 0 0 1-1-1v-4 M12 8v8 M8 12h8",
   close: "m6 6 12 12 M18 6 6 18",
   back: "m10 5-7 7 7 7 M3 12h18",
+  up: "m6 15 6-6 6 6",
+  down: "m6 9 6 6 6-6",
+  check: "m5 12 4 4L19 6",
   logout: "M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4 M13 8l4 4-4 4 M8 12h13",
 };
 const icon = (name: keyof typeof iconPaths) => {
@@ -140,7 +143,24 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   const ui = element("div");
   const geometry = element("div", "", "geometry");
   shadow.append(sheet, geometry, ui);
-  const highlighter = createHighlighter(shadow);
+  const pickerControls = element("div", "", "picker-controls");
+  pickerControls.setAttribute("role", "group");
+  pickerControls.setAttribute("aria-label", "Уточнить элемент");
+  const parentButton = pickerButton("up", "Родительский элемент", () =>
+    stepPicker("ArrowUp"),
+  );
+  const childButton = pickerButton("down", "Дочерний элемент", () =>
+    stepPicker("ArrowDown"),
+  );
+  pickerControls.append(
+    parentButton,
+    childButton,
+    pickerButton("check", "Подтвердить выбор элемента", () => {
+      const target = pickTarget();
+      if (target) chooseTarget(target, pointerPoint);
+    }),
+  );
+  const highlighter = createHighlighter(shadow, pickerControls);
   document.body.append(host);
   let enabled = true;
   let session: WidgetSession | undefined;
@@ -164,6 +184,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let pointerPoint: { x: number; y: number } | undefined;
   let focusedTarget: Element | undefined;
   let navigatedTarget: Element | undefined;
+  let pickerControlBase: Element | undefined;
   let reveal: { key: string; pageKey: string; keyboard: boolean } | undefined;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
   let pageKey = context().pageKey;
@@ -530,27 +551,53 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       highlightFrame = requestAnimationFrame(drawHighlight);
   }
   function clearPointer() {
-    if (!pointerPoint && !focusedTarget && !navigatedTarget) return;
+    if (
+      !pointerPoint &&
+      !focusedTarget &&
+      !navigatedTarget &&
+      !pickerControlBase
+    )
+      return;
     pointerPoint = undefined;
     focusedTarget = undefined;
     navigatedTarget = undefined;
+    pickerControlBase = undefined;
     queueHighlight();
   }
   function movePicker(x: number, y: number) {
-    if (pointerPoint?.x === x && pointerPoint.y === y) return;
+    if (!pickerControlBase && pointerPoint?.x === x && pointerPoint.y === y)
+      return;
     pointerPoint = { x, y };
     focusedTarget = undefined;
     navigatedTarget = undefined;
+    pickerControlBase = undefined;
     queueHighlight();
   }
   function pickBase() {
-    const node = pointerPoint
-      ? elementAt(pointerPoint.x, pointerPoint.y)
-      : focusedTarget;
+    const node =
+      pickerControlBase ??
+      (pointerPoint
+        ? elementAt(pointerPoint.x, pointerPoint.y)
+        : focusedTarget);
     return node?.isConnected && node !== host ? node : null;
   }
   function pickTarget() {
     return navigatedTarget?.isConnected ? navigatedTarget : pickBase();
+  }
+  function pickerButton(
+    name: "up" | "down" | "check",
+    label: string,
+    run: () => void,
+  ) {
+    const button = action("", run, "icon-button");
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.append(icon(name));
+    return button;
+  }
+  function stepPicker(key: string) {
+    navigatedTarget = navigatePicker(key) ?? navigatedTarget;
+    queueHighlight();
   }
   function navigatePicker(key: string) {
     const base = pickBase();
@@ -588,7 +635,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     if (!enabled || !active || !session) return highlighter.hide();
     if (picking) {
       const target = pickTarget();
-      if (target) return highlighter.show(target, "pick");
+      if (target) {
+        parentButton.disabled = !navigatePicker("ArrowUp");
+        childButton.disabled = !navigatePicker("ArrowDown");
+        return highlighter.show(target, "pick", pickBase());
+      }
     } else if (selected && selected.context.pageKey === context().pageKey) {
       const node = locate(selected.anchor);
       if (node) return highlighter.show(node, reveal ? "reveal" : "selected");
@@ -596,6 +647,10 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     highlighter.hide();
   }
   function pointerMove(event: PointerEvent) {
+    if (picking && highlighter.isPickerControl(event)) {
+      pickerControlBase ??= pickBase() ?? undefined;
+      return;
+    }
     if (!enabled || !picking || busy || inside(event)) return clearPointer();
     movePicker(event.clientX, event.clientY);
   }
@@ -612,6 +667,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       event.target;
     pointerPoint = undefined;
     navigatedTarget = undefined;
+    pickerControlBase = undefined;
     queueHighlight();
   }
   function pointerOut(event: PointerEvent) {
@@ -790,13 +846,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     }
     if (options.toolbar !== false) ui.append(toolbar);
     if (picking)
-      ui.append(
-        element(
-          "div",
-          "Нажмите на элемент · ↑ родитель · ↓ дочерний · Esc отмена",
-          "pick-hint",
-        ),
-      );
+      ui.append(element("div", "Выберите элемент · Esc — отмена", "pick-hint"));
     if (panel && !picking) {
       const pane = element("section", "", "panel");
       pane.setAttribute("role", "dialog");
@@ -1246,11 +1296,10 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        navigatedTarget = navigatePicker(event.key) ?? navigatedTarget;
-        queueHighlight();
+        stepPicker(event.key);
         return;
       }
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !inside(event)) {
         const target = pickTarget();
         if (!target) return;
         event.preventDefault();

@@ -362,9 +362,25 @@ textarea {
   background: #315bdf26;
   animation: review-locate 1s ease-out 2;
 }
-.target-label {
+.target-caption {
   position: fixed;
   max-width: min(260px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+.target-caption--pick {
+  max-width: calc(100vw - 24px);
+  padding: 2px 2px 2px 6px;
+  gap: 6px;
+  background: white;
+  border: 1px solid var(--review-border);
+  border-radius: 8px;
+  pointer-events: auto;
+}
+.target-label {
+  min-width: 0;
+  max-width: 240px;
   padding: 4px 8px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -376,6 +392,13 @@ textarea {
   font-weight: 600;
   line-height: 18px;
   pointer-events: none;
+}
+.picker-controls {
+  display: flex;
+  gap: 2px;
+}
+.picker-controls .icon-button {
+  color: var(--review-ink);
 }
 @keyframes review-locate {
   0%,
