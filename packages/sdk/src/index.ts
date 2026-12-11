@@ -193,17 +193,22 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let focusedTarget: Element | undefined;
   let navigatedTarget: Element | undefined;
   let pickerControlBase: Element | undefined;
-  let reveal: { key: string; pageKey: string; keyboard: boolean } | undefined;
+  let reveal: { key: string; pageKey: string; panelLeft: boolean } | undefined;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
   let blockWait: ReturnType<typeof setTimeout> | undefined;
+  let navigation: string | undefined;
   let pageKey = pageIdentity(context());
   const initialThread = options.siteSessionPath
     ? new URL(location.href).searchParams.get(SITE_THREAD_PARAM)
     : null;
   let pendingThread =
     initialThread && siteThreadId.test(initialThread) ? initialThread : null;
+  let linkedLoading = Boolean(pendingThread);
+  let linkedThread: ReviewThread | undefined;
+  if (pendingThread) active = panel = true;
   const drafts = new Map<string, Draft>();
   const blobUrls = new Map<string, string>();
+  const imageRequests = new Map<string, Promise<string>>();
   const client = new ReviewClient(
     service.origin,
     options.projectId,
@@ -267,7 +272,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     return value;
   }
   function live() {
-    return threads
+    const data =
+      linkedThread && !threads.some(({ id }) => id === linkedThread?.id)
+        ? [linkedThread, ...threads]
+        : threads;
+    return data
       .map((thread) => ({
         ...thread,
         comments: thread.comments.filter(
@@ -282,6 +291,8 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     if (value instanceof ReviewError && value.status === 401) {
       session = undefined;
       threads = [];
+      linkedThread = undefined;
+      selected = undefined;
       clearImages();
     }
     render();
@@ -289,11 +300,34 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   function clearImages() {
     for (const url of blobUrls.values()) URL.revokeObjectURL(url);
     blobUrls.clear();
+    imageRequests.clear();
+  }
+  async function loadLinkedThread() {
+    const id = pendingThread;
+    if (!id) return;
+    pendingThread = null;
+    const account = session?.user.id;
+    try {
+      const found = await client.getThread(id, signal);
+      if (destroyed || account !== session?.user.id || !panel || selected)
+        return;
+      linkedThread = found;
+      selected = { anchor: found.anchor, context: found.context, threadId: id };
+      requestAnimationFrame(() => {
+        if (!destroyed && panel && selected?.threadId === id) showBlock(true);
+      });
+    } catch (value) {
+      if (!destroyed && panel && !selected) failure(value);
+    } finally {
+      linkedLoading = false;
+      render();
+    }
   }
   async function load() {
-    if (!enabled || !session || busy || destroyed) return;
+    if (!enabled || !session || busy || loading || destroyed) return;
     const current = ++revision;
     loading = true;
+    error = "";
     render();
     try {
       if (
@@ -301,24 +335,19 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         Date.parse(session.expiresAt) <= Date.now() + 60_000
       )
         session = await publishedSiteSession(signal, options.siteSessionPath);
-      const data = await client.list(options.surface, signal);
+      void loadLinkedThread();
+      const merge = (data: ReviewThread[]) => {
+        if (current !== revision || destroyed) return;
+        const shown = new Set(data.map(({ id }) => id));
+        if (linkedThread && shown.has(linkedThread.id))
+          linkedThread = undefined;
+        threads = [...data, ...threads.filter(({ id }) => !shown.has(id))];
+        render();
+      };
+      const data = await client.list(options.surface, signal, merge);
       if (current !== revision || destroyed) return;
       threads = data;
-      if (pendingThread) {
-        const found = live().find((thread) => thread.id === pendingThread);
-        pendingThread = null;
-        if (found) {
-          active = panel = true;
-          selected = {
-            anchor: found.anchor,
-            context: found.context,
-            threadId: found.id,
-          };
-          requestAnimationFrame(() => {
-            if (!destroyed && selected?.threadId === found.id) showBlock(true);
-          });
-        }
-      } else if (selected) {
+      if (selected) {
         const found = data.find(
           (thread) =>
             thread.id === selected?.threadId ||
@@ -328,7 +357,6 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         );
         if (found) selected.threadId = found.id;
       }
-      error = "";
     } catch (value) {
       if (current === revision) failure(value);
     } finally {
@@ -384,6 +412,9 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         throw new Error("Не удалось завершить сессию. Повторите.");
       session = undefined;
       threads = [];
+      linkedThread = undefined;
+      loading = false;
+      ++revision;
       drafts.clear();
       draftOwner = "";
       selected = undefined;
@@ -416,7 +447,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     panel = true;
     picking = false;
     error = "";
-    beginCapture(draft(), selection.anchor);
+    if (!selection.threadId) beginCapture(draft(), selection.anchor);
     render();
     shadow.querySelector("textarea")?.focus();
   }
@@ -501,9 +532,17 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   async function remove(id: string) {
     if (busy) return;
     busy = "remove";
+    loading = false;
     ++revision;
     try {
       await client.remove(id, signal);
+      if (linkedThread)
+        linkedThread = {
+          ...linkedThread,
+          comments: linkedThread.comments.filter(
+            (comment) => comment.id !== id,
+          ),
+        };
       threads = threads
         .map((thread) => ({
           ...thread,
@@ -548,6 +587,21 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     )
       return false;
     const destination = new URL(route, current.origin);
+    navigation = route;
+    blockWait = setTimeout(() => {
+      clearBlockWait();
+      error = "Страница ещё не открылась. Повторите переход.";
+      render();
+    }, 10_000);
+    render();
+    const currentRoute = new URL(sitePath(current) ?? "/", current.origin);
+    if (
+      currentRoute.pathname === destination.pathname &&
+      currentRoute.search === destination.search
+    ) {
+      location.hash = destination.hash;
+      return true;
+    }
     const internal = new URLSearchParams({
       [SITE_VIEW_PARAM]: viewId,
       [SITE_THREAD_PARAM]: threadId,
@@ -595,7 +649,6 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       return;
     }
     const identity = pageIdentity(current);
-    const keyboard = shadow.activeElement?.matches(":focus-visible") ?? false;
     const deadline = performance.now() + 2500;
     const attempt = () => {
       if (
@@ -612,7 +665,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       }
       const node = locate(selection.anchor);
       if (node && revealable(node)) {
-        revealBlock(node, identity, keyboard);
+        revealBlock(node, identity);
         return;
       }
       if (
@@ -620,7 +673,6 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         !selection.context.sitePath &&
         openSiteThread(sectionPath(node), selection.threadId)
       ) {
-        clearBlockWait();
         return;
       }
       if ((!node || afterNavigation) && performance.now() < deadline) {
@@ -643,24 +695,33 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   function clearBlockWait() {
     clearTimeout(blockWait);
     blockWait = undefined;
+    navigation = undefined;
   }
-  function revealBlock(node: Element, identity: string, keyboard: boolean) {
+  function revealBlock(node: Element, identity: string) {
     cancelReveal();
     reveal = {
       key: currentKey(),
       pageKey: identity,
-      keyboard,
+      panelLeft: node.getBoundingClientRect().left > innerWidth * 0.55,
     };
-    panel = false;
     picking = false;
     error = "";
     render();
+    const behavior = matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "instant"
+      : "smooth";
     node.scrollIntoView({
       block: "center",
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "instant"
-        : "smooth",
+      inline: "nearest",
+      behavior,
     });
+    if (matchMedia("(max-width: 600px)").matches) {
+      requestAnimationFrame(() => {
+        if (!reveal || reveal.key !== currentKey()) return;
+        const top = node.getBoundingClientRect().top + scrollY;
+        window.scrollTo({ top: top - innerHeight * 0.21, behavior });
+      });
+    }
     revealTimer = setTimeout(() => finishReveal(), 3000);
   }
   function cancelReveal() {
@@ -669,26 +730,9 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     revealTimer = undefined;
     reveal = undefined;
   }
-  function finishReveal(keyboard = reveal?.keyboard) {
-    const previous = reveal;
+  function finishReveal() {
     cancelReveal();
-    queueHighlight();
-    if (
-      !previous ||
-      destroyed ||
-      !enabled ||
-      !active ||
-      picking ||
-      previous.key !== currentKey() ||
-      previous.pageKey !== pageIdentity(context())
-    )
-      return;
-    panel = true;
     render();
-    if (keyboard && document.activeElement === document.body)
-      shadow
-        .querySelector<HTMLButtonElement>('[data-focus="show-block"]')
-        ?.focus({ preventScroll: true });
   }
   function queueHighlight() {
     if (!highlightFrame && !destroyed)
@@ -821,19 +865,30 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     if (!frame && !destroyed) frame = requestAnimationFrame(drawGeometry);
   }
   function positionToolbar() {
-    if (!enabled || active) return;
+    if (!enabled || (active && !options.siteSessionPath)) return;
     const toolbar = shadow.querySelector<HTMLElement>(".toolbar");
     if (!toolbar) return;
     toolbar.style.top = "";
     const top = Number.parseFloat(getComputedStyle(toolbar).top) || 12;
     const bounds = toolbar.getBoundingClientRect();
-    const actions = Array.from(
-      document.querySelectorAll(
-        'button,a[href],input,textarea,select,[role="button"]',
-      ),
-    )
-      .map(visibleRect)
-      .filter((rect) => rect !== null);
+    const actions = active
+      ? []
+      : Array.from(
+          document.querySelectorAll(
+            'button,a[href],input,textarea,select,[role="button"]',
+          ),
+        )
+          .map(visibleRect)
+          .filter((rect) => rect !== null);
+    if (options.siteSessionPath) {
+      // Переключатель версий расположен в родительской странице, вне sandbox.
+      actions.push({
+        left: 0,
+        top,
+        width: innerWidth <= 600 ? 116 : 180,
+        height: 50,
+      });
+    }
     const position = placeToolbar(
       bounds,
       { width: innerWidth, height: innerHeight },
@@ -882,26 +937,38 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     link.setAttribute("aria-label", "Открыть снимок");
     const node = element("img");
     node.alt = "Снимок интерфейса";
+    node.loading = "lazy";
+    node.decoding = "async";
     link.append(node);
     const open = (url: string) => {
       link.href = url;
       node.src = url;
     };
     const cached = blobUrls.get(id);
-    if (cached) open(cached);
-    else
-      void client
+    if (cached) {
+      open(cached);
+      return link;
+    }
+    let pending = imageRequests.get(id);
+    if (!pending) {
+      const request = client
         .image(id, signal)
         .then((blob) => {
-          if (destroyed) return;
-          const previous = blobUrls.get(id);
-          const url = previous ?? URL.createObjectURL(blob);
-          if (!previous) blobUrls.set(id, url);
-          open(url);
+          if (imageRequests.get(id) !== request)
+            throw new Error("Сессия снимка завершилась");
+          const url = URL.createObjectURL(blob);
+          blobUrls.set(id, url);
+          return url;
         })
-        .catch(() => {
-          link.replaceWith(element("span", "Снимок недоступен", "muted"));
+        .finally(() => {
+          if (imageRequests.get(id) === request) imageRequests.delete(id);
         });
+      imageRequests.set(id, request);
+      pending = request;
+    }
+    void pending.then(open).catch(() => {
+      link.replaceWith(element("span", "Снимок недоступен", "muted"));
+    });
     return link;
   }
   function render() {
@@ -911,11 +978,12 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       (!enabled ||
         !active ||
         picking ||
-        panel ||
+        !panel ||
         reveal.key !== currentKey() ||
         reveal.pageKey !== pageIdentity(context()))
     )
       cancelReveal();
+    if ((!panel || !selected) && blockWait !== undefined) clearBlockWait();
     if (!picking) clearPointer();
     geometry.hidden = picking;
     host.hidden = !enabled;
@@ -925,6 +993,14 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       highlighter.hide();
       return;
     }
+    const visibleThreads = live();
+    const selectedThread = selected?.threadId
+      ? visibleThreads.find(({ id }) => id === selected?.threadId)
+      : undefined;
+    const count = visibleThreads.reduce(
+      (total, thread) => total + thread.comments.length,
+      0,
+    );
     const focused = shadow.activeElement;
     const focusName =
       focused instanceof HTMLElement ? focused.dataset.focus : undefined;
@@ -940,12 +1016,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     const toolbar = element("div", "", "toolbar");
     toolbar.setAttribute("role", "toolbar");
     toolbar.setAttribute("aria-label", "Режим комментариев");
-    const commentsLabel =
-      "Комментарии" +
-      (session
-        ? " · " +
-          live().reduce((count, thread) => count + thread.comments.length, 0)
-        : "");
+    const commentsLabel = "Комментарии" + (session ? " · " + count : "");
     const commentsButton = action(
       "Комментарии",
       () => {
@@ -960,16 +1031,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     commentsButton.setAttribute("aria-label", commentsLabel);
     commentsButton.setAttribute("aria-pressed", String(active));
     commentsButton.setAttribute("aria-expanded", String(panel && !picking));
-    if (session)
-      commentsButton.append(
-        element(
-          "span",
-          String(
-            live().reduce((count, thread) => count + thread.comments.length, 0),
-          ),
-          "count",
-        ),
-      );
+    if (session) commentsButton.append(element("span", String(count), "count"));
     toolbar.append(commentsButton);
     if (active && session) {
       const picker = action(
@@ -1001,7 +1063,8 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     if (picking)
       ui.append(element("div", "Выберите элемент · Esc — отмена", "pick-hint"));
     if (panel && !picking) {
-      const pane = element("section", "", "panel");
+      const pane = element("section", "", reveal ? "panel revealing" : "panel");
+      pane.classList.toggle("revealing-left", Boolean(reveal?.panelLeft));
       pane.setAttribute("role", "dialog");
       pane.setAttribute("aria-label", "Комментарии к интерфейсу");
       const header = element("header");
@@ -1022,7 +1085,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       pane.append(header);
       const body = element("div", "", "body");
       body.dataset.discussion = currentKey();
-      if (!session) {
+      if (!session && linkedLoading && busy === "login") {
+        const status = element("p", "Открываем обсуждение…", "muted");
+        status.setAttribute("role", "status");
+        body.append(status);
+      } else if (!session) {
         const loginBlock = element("div", "", "login");
         loginBlock.append(
           element("strong", "Войдите в Notemora"),
@@ -1065,18 +1132,26 @@ export function initReview(options: ReviewOptions): ReviewWidget {
               ),
             );
           const controls = element("div", "", "controls");
-          const show = action(blockWait ? "Ищем блок…" : "Показать блок", () =>
-            showBlock(),
-          );
-          if (blockWait) show.setAttribute("aria-busy", "true");
+          const label = navigation
+            ? "Открываем страницу…"
+            : blockWait
+              ? "Ищем блок…"
+              : "Показать блок";
+          const show = action(label, () => {
+            if (!blockWait) showBlock();
+          });
+          if (blockWait) {
+            show.setAttribute("aria-busy", "true");
+            show.setAttribute("aria-disabled", "true");
+          }
           show.dataset.focus = "show-block";
           show.prepend(icon("target"));
           controls.append(show);
           body.append(controls);
-          const thread = live().find(
-            (thread) => thread.id === selected?.threadId,
-          );
+          const thread = selectedThread;
           if (!thread) body.append(element("p", "Новое обсуждение", "muted"));
+          if (thread?.reviewClosed)
+            body.append(element("p", "Проверка закрыта", "muted"));
           const comments = thread?.comments ?? [];
           const ids = new Set(comments.map((comment) => comment.id));
           if (selected.replyTo && !ids.has(selected.replyTo.id))
@@ -1148,7 +1223,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
               button.disabled = mark === "confirmed" && !fixed;
               actions.append(button);
             }
-            if (!comment.parentCommentId) {
+            if (!comment.parentCommentId && !thread?.reviewClosed) {
               actions.append(
                 action(
                   "Ответить",
@@ -1219,7 +1294,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
           body.append(controls);
           const query = search.trim().toLocaleLowerCase();
           const current = context();
-          const list = live().filter(
+          const list = visibleThreads.filter(
             (thread) =>
               (allPages || samePage(thread.context, current)) &&
               (!query ||
@@ -1230,8 +1305,16 @@ export function initReview(options: ReviewOptions): ReviewWidget {
                   ...thread.comments.map((comment) => comment.body),
                 ].some((value) => value.toLocaleLowerCase().includes(query))),
           );
-          if (!list.length)
-            body.append(element("div", "Нет комментариев", "empty"));
+          if (!list.length) {
+            const pending = linkedLoading
+              ? "Открываем обсуждение…"
+              : loading
+                ? "Загружаем комментарии…"
+                : "Нет комментариев";
+            const status = element("div", pending, "empty");
+            if (linkedLoading || loading) status.setAttribute("role", "status");
+            body.append(status);
+          }
           for (const thread of list) {
             const row = action(
               "",
@@ -1261,7 +1344,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         body.append(notice);
       }
       pane.append(body);
-      if (session && selected) {
+      if (session && selected && !selectedThread?.reviewClosed) {
         const form = element("form", "", "composer");
         const label = element(
           "label",
@@ -1341,7 +1424,8 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       );
       if (
         next instanceof HTMLButtonElement &&
-        next.classList.contains("comment-mark") &&
+        (next.classList.contains("comment-mark") ||
+          focusName === "show-block") &&
         !next.disabled
       ) {
         next.focus({ preventScroll: true });
@@ -1447,7 +1531,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       );
     if (event.key === "Escape" && active && (panel || picking || reveal)) {
       event.stopImmediatePropagation();
-      if (reveal) return finishReveal(true);
+      if (reveal) return finishReveal();
       if (picking) {
         picking = false;
         panel = true;
@@ -1598,10 +1682,17 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       if (destroyed) return;
       const nextPage = pageIdentity(context());
       if (pageKey !== nextPage) {
-        selected = undefined;
+        const resume = navigation === nextPage && panel && selected;
+        if (!resume && (!selected || !samePage(selected.context, context())))
+          selected = undefined;
         picking = false;
         clearPointer();
         cancelReveal();
+        pageKey = nextPage;
+        if (resume) {
+          showBlock(true);
+          return;
+        }
       }
       pageKey = nextPage;
       render();

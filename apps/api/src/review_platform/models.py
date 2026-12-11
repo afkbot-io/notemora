@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -229,11 +230,28 @@ class SiteReview(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class PublishedSiteFile(Base):
-    __tablename__ = "published_site_files"
+class PublishedSiteVersion(Base):
+    __tablename__ = "published_site_versions"
     site_id: Mapped[str] = mapped_column(
         ForeignKey("published_sites.id", ondelete="CASCADE"), primary_key=True
     )
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    spa: Mapped[bool] = mapped_column(Boolean)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class PublishedSiteFile(Base):
+    __tablename__ = "published_site_files"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "version"],
+            ["published_site_versions.site_id", "published_site_versions.version"],
+            name="published_site_files_version_fkey",
+            ondelete="CASCADE",
+        ),
+    )
+    site_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
     path: Mapped[str] = mapped_column(String(512), primary_key=True)
     content: Mapped[bytes]
 
@@ -251,7 +269,16 @@ class SiteArchiveUpload(Base):
 
 class Thread(Base):
     __tablename__ = "threads"
-    __table_args__ = (UniqueConstraint("project_id", "surface", "page_key", "anchor_digest"),)
+    __table_args__ = (
+        UniqueConstraint("project_id", "surface", "page_key", "anchor_digest"),
+        Index(
+            "ix_threads_project_site_version",
+            "project_id",
+            text("(context->>'siteId')"),
+            "site_version",
+            postgresql_where=text("surface = 'site'"),
+        ),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     project_id: Mapped[str] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True
@@ -262,6 +289,7 @@ class Thread(Base):
     review_id: Mapped[str | None] = mapped_column(
         ForeignKey("site_reviews.id", ondelete="SET NULL"), index=True
     )
+    site_version: Mapped[int | None] = mapped_column(Integer)
     context: Mapped[dict] = mapped_column(JSONB)
     anchor: Mapped[dict] = mapped_column(JSONB)
     assignee_id: Mapped[str | None] = mapped_column(

@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import Field
 from sqlalchemy import delete, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -29,7 +29,7 @@ from .auth import (
 )
 from .config import Settings
 from .group_access import effective_role
-from .models import Credential, PublishedSite, PublishedSiteFile, User
+from .models import Credential, PublishedSite, PublishedSiteFile, PublishedSiteVersion, User
 from .schemas import ShortText, Wire
 from .site_documents import (
     CONTENT_PREFIX,
@@ -73,6 +73,7 @@ MIME_OVERRIDES = {
 class SiteOpen(Wire):
     site_id: UUID
     target: str = Field(default="/", max_length=2048)
+    version: int | None = Field(default=None, ge=1, le=2147483647)
 
 
 class PublishSiteFiles(Wire):
@@ -276,15 +277,20 @@ def save_site(
         if site is None or site.expires_at <= utcnow():
             raise HTTPException(404, "Активный сайт недоступен")
         site.version += 1
-        db.execute(delete(PublishedSiteFile).where(PublishedSiteFile.site_id == site.id))
     site.name = name.strip()
     site.spa = spa
     site.published_at = utcnow()
     site.expires_at = site.published_at + SITE_TTL
     db.flush()
+    db.add(
+        PublishedSiteVersion(
+            site_id=site.id, version=site.version, spa=spa, published_at=site.published_at
+        )
+    )
+    db.flush()
     db.add_all(
         [
-            PublishedSiteFile(site_id=site.id, path=path, content=content)
+            PublishedSiteFile(site_id=site.id, version=site.version, path=path, content=content)
             for path, content in files.items()
         ]
     )
@@ -349,7 +355,7 @@ def unpublish(
     if site is None:
         raise HTTPException(404, "Сайт недоступен")
     site.expires_at = min(site.expires_at, utcnow())
-    db.execute(delete(PublishedSiteFile).where(PublishedSiteFile.site_id == site.id))
+    db.execute(delete(PublishedSiteVersion).where(PublishedSiteVersion.site_id == site.id))
     db.commit()
 
 
@@ -382,22 +388,61 @@ def open_sandbox(
         raise HTTPException(404, "Сайт удалён или срок публикации истёк")
     project_role(db, principal, site.project_id)
     target = safe_target(body.target)
-    raw = secret("rv_site_")
     now = utcnow()
+    versions = list(
+        db.scalars(
+            select(PublishedSiteVersion)
+            .where(
+                PublishedSiteVersion.site_id == site.id,
+                PublishedSiteVersion.published_at > now - SITE_TTL,
+            )
+            .order_by(PublishedSiteVersion.version.desc())
+        )
+    )
+    if not versions:
+        raise HTTPException(404, "Сборка сайта недоступна")
+    latest = versions[0].version
+    version = body.version or latest
+    build = next((row for row in versions if row.version == version), None)
+    if build is None:
+        raise HTTPException(404, "Версия сайта недоступна")
+    target_url = urlsplit(target)
+    if body.version is not None and THREAD_PARAM not in parse_qs(target_url.query):
+        document, directory = site_document(
+            db, build, unquote(target_url.path).removeprefix("/"), metadata_only=True
+        )
+        if document is None and not directory:
+            target = "/"
+    raw = secret("rv_site_")
     row = Credential(
         digest=digest(raw),
         user_id=principal.user.id,
         kind="sandbox",
         site_id=site.id,
+        site_version=version,
         project_ids=[site.project_id],
         parent_id=principal.credential.id,
         origin=settings.web_origin,
-        expires_at=min(site.expires_at, principal.credential.expires_at, now + timedelta(hours=4)),
+        expires_at=min(
+            site.expires_at,
+            build.published_at + SITE_TTL,
+            principal.credential.expires_at,
+            now + timedelta(hours=4),
+        ),
     )
     db.add(row)
     db.flush()
     response = JSONResponse(
-        {"url": view_target(settings.web_origin, target, row.id), "name": site.name}
+        {
+            "url": view_target(settings.web_origin, target, row.id),
+            "name": site.name,
+            "version": version,
+            "latestVersion": latest,
+            "versions": [
+                {"version": item.version, "publishedAt": item.published_at.isoformat()}
+                for item in versions
+            ],
+        }
     )
     response.set_cookie(
         view_cookie(row.id),
@@ -418,12 +463,13 @@ def view_cookie(view_id: str) -> str:
 
 def sandbox_session(
     request: Request, db: Session, view_id: str
-) -> tuple[PublishedSite, Credential]:
+) -> tuple[PublishedSite, Credential, int]:
     raw = request.cookies.get(view_cookie(view_id), "")
     row = db.get(Credential, view_id) if raw else None
     if (
         row is None
         or row.kind != "sandbox"
+        or row.site_version is None
         or row.revoked
         or row.expires_at <= utcnow()
         or row.origin != request.app.state.settings.web_origin
@@ -446,7 +492,7 @@ def sandbox_session(
     ):
         raise HTTPException(401, "Вход в кабинет завершён")
     project_role(db, Principal(user, parent, True), site.project_id)
-    return site, row
+    return site, row, row.site_version
 
 
 def sandbox_policy(origin: str, view_id: str, project_id: str) -> str:
@@ -462,36 +508,43 @@ def sandbox_policy(origin: str, view_id: str, project_id: str) -> str:
     )
 
 
-def sandbox_styles(db: Session, site_id: str, origin: str, view_id: str) -> SandboxStyles:
+def sandbox_styles(
+    db: Session, site_id: str, version: int, origin: str, view_id: str
+) -> SandboxStyles:
     def read_font(path: str) -> bytes | None:
-        font = db.get(PublishedSiteFile, (site_id, path))
+        font = db.get(PublishedSiteFile, (site_id, version, path))
         return font.content if font is not None else None
 
     return SandboxStyles(origin, content_path(view_id), read_font)
 
 
 def site_document(
-    db: Session, site: PublishedSite, path: str
+    db: Session, build: PublishedSiteVersion, path: str, *, metadata_only: bool = False
 ) -> tuple[PublishedSiteFile | None, bool]:
+    key = (build.site_id, build.version)
+    options = (load_only(PublishedSiteFile.path),) if metadata_only else ()
+
+    def find(name: str) -> PublishedSiteFile | None:
+        return db.get(PublishedSiteFile, (*key, name), options=options)
+
     if not path or path.endswith("/"):
-        file = db.get(
-            PublishedSiteFile, (site.id, (path.rstrip("/") + "/" if path else "") + "index.html")
-        )
+        file = find((path.rstrip("/") + "/" if path else "") + "index.html")
     else:
-        file = db.get(PublishedSiteFile, (site.id, path))
+        file = find(path)
         if file is None:
             index_exists = db.scalar(
                 select(PublishedSiteFile.path).where(
-                    PublishedSiteFile.site_id == site.id,
+                    PublishedSiteFile.site_id == build.site_id,
+                    PublishedSiteFile.version == build.version,
                     PublishedSiteFile.path == path + "/index.html",
                 )
             )
             if index_exists:
                 return None, True
             if not PurePosixPath(path).suffix:
-                file = db.get(PublishedSiteFile, (site.id, path + ".html"))
-    if file is None and site.spa and not PurePosixPath(path).suffix:
-        file = db.get(PublishedSiteFile, (site.id, "index.html"))
+                file = find(path + ".html")
+    if file is None and build.spa and not PurePosixPath(path).suffix:
+        file = find("index.html")
     if file and PurePosixPath(file.path).suffix.lower() not in {".html", ".htm"}:
         return None, False
     return file, False
@@ -501,7 +554,7 @@ def site_document(
 def grant_widget(view_id: UUID, request: Request, db: Session = Depends(db_session)):
     if request.headers.get("Origin") != "null":
         raise HTTPException(403, "Сессия виджета доступна внутри sandbox")
-    site, session = sandbox_session(request, db, str(view_id))
+    site, session, version = sandbox_session(request, db, str(view_id))
     principal = db.get(User, session.user_id)
     raw = secret("rv_widget_")
     row = Credential(
@@ -509,7 +562,7 @@ def grant_widget(view_id: UUID, request: Request, db: Session = Depends(db_sessi
         user_id=session.user_id,
         kind="widget",
         site_id=site.id,
-        site_version=site.version,
+        site_version=version,
         parent_id=session.parent_id,
         origin=session.origin,
         project_ids=[site.project_id],
@@ -529,7 +582,7 @@ def grant_widget(view_id: UUID, request: Request, db: Session = Depends(db_sessi
 
 @preview_router.get(CONTENT_PREFIX + "{view_id}/{path:path}")
 def sandbox_asset(view_id: UUID, path: str, request: Request, db: Session = Depends(db_session)):
-    site, _ = sandbox_session(request, db, str(view_id))
+    site, _, version = sandbox_session(request, db, str(view_id))
     settings = request.app.state.settings
     prefix = content_path(str(view_id))
     if path == "__notemora/runtime.js":
@@ -551,7 +604,7 @@ def sandbox_asset(view_id: UUID, path: str, request: Request, db: Session = Depe
             "serviceUrl": settings.web_origin,
             "projectId": site.project_id,
             "surface": "site",
-            "build": f"v{site.version}",
+            "build": f"v{version}",
             "siteSessionPath": prefix + "__notemora/widget",
         }
         return Response(
@@ -568,14 +621,14 @@ def sandbox_asset(view_id: UUID, path: str, request: Request, db: Session = Depe
                 return FileResponse(source, media_type="text/javascript")
     if path.split("/", 1)[0].casefold() == SITE_PREFIX[1:]:
         raise HTTPException(404, "Файл недоступен")
-    file = db.get(PublishedSiteFile, (site.id, path))
+    file = db.get(PublishedSiteFile, (site.id, version, path))
     suffix = PurePosixPath(path).suffix.lower()
     if file is None or suffix in {".html", ".htm"}:
         raise HTTPException(404, "Файл недоступен")
     media_type = MIME_OVERRIDES.get(suffix) or mimetypes.guess_type(path)[0]
     content = file.content
     if suffix == ".css":
-        styles = sandbox_styles(db, site.id, settings.web_origin, str(view_id))
+        styles = sandbox_styles(db, site.id, version, settings.web_origin, str(view_id))
         content = styles.rewrite(content.decode("utf-8", errors="replace"), path).encode()
     return Response(content, media_type=media_type or "application/octet-stream")
 
@@ -585,17 +638,20 @@ def sandbox_page(path: str, request: Request, db: Session = Depends(db_session))
     view_id = request.scope.get("notemora_view_id")
     if view_id is None:
         raise HTTPException(404, "Сайт недоступен")
-    site, _ = sandbox_session(request, db, view_id)
+    site, _, version = sandbox_session(request, db, view_id)
+    build = db.get(PublishedSiteVersion, (site.id, version))
+    if build is None:
+        raise HTTPException(404, "Версия сайта недоступна")
     settings = request.app.state.settings
     target = safe_target(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
-    file, directory = site_document(db, site, path)
+    file, directory = site_document(db, build, path)
     if directory:
         parts = urlsplit(target)
         resolved = urlunsplit(("", "", parts.path.rstrip("/") + "/", parts.query, ""))
         return RedirectResponse(view_target(settings.web_origin, resolved, view_id))
     if file is None:
         raise HTTPException(404, "Страница не найдена в опубликованной сборке")
-    styles = sandbox_styles(db, site.id, settings.web_origin, view_id)
+    styles = sandbox_styles(db, site.id, version, settings.web_origin, view_id)
     page = SandboxDocument(settings.web_origin, view_id, target, file.path, styles).render(
         file.content
     )

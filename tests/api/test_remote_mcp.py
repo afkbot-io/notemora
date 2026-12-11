@@ -94,7 +94,7 @@ def test_publish_files_directly_with_mcp_and_update_with_rest(api, project):
     assert first["version"] == 1
     assert first["spa"]
     with Session(app.state.engine) as db:
-        font = db.get(PublishedSiteFile, (first["id"], "assets/font.woff2"))
+        font = db.get(PublishedSiteFile, (first["id"], 1, "assets/font.woff2"))
         assert font and font.content == bytes(range(256))
 
     replaced = tool(client, publisher, "publish_site", **args, site_id=first["id"])

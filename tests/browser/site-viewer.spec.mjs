@@ -13,6 +13,7 @@ async function mockSite(
   denied = false,
   routed = false,
   initialThread = undefined,
+  withVersions = false,
 ) {
   let savedThread = initialThread;
   await context.route(`${origin}/**`, async (route) => {
@@ -37,11 +38,12 @@ async function mockSite(
       expect(await route.request().headerValue("x-csrf-token")).toBe(
         "fixture-csrf",
       );
-      const { target } = route.request().postDataJSON();
+      const { target, version = 2 } = route.request().postDataJSON();
       expect(route.request().postDataJSON()).toMatchObject({ siteId });
       if (!routed) expect(target).toBe("/guide?mode=demo#intro");
       const view = new URL(target, origin);
       view.searchParams.set("__notemora_view", "fixture");
+      if (withVersions) view.searchParams.set("fixtureVersion", version);
       return route.fulfill(
         denied
           ? { status: 404, json: { detail: "Проект недоступен" } }
@@ -49,6 +51,14 @@ async function mockSite(
               json: {
                 name: "Сайт проекта",
                 url: routed ? view.href : frameUrl,
+                ...(withVersions && {
+                  version,
+                  latestVersion: 2,
+                  versions: [
+                    { version: 2, publishedAt: "2026-12-11T13:00:00Z" },
+                    { version: 1, publishedAt: "2026-12-10T13:00:00Z" },
+                  ],
+                }),
               },
             },
       );
@@ -82,7 +92,7 @@ async function mockSite(
     if (path === "/guide")
       return route.fulfill({
         contentType: "text/html; charset=utf-8",
-        body: `<!doctype html><meta charset="utf-8"><h1>Руководство</h1>
+        body: `<!doctype html><meta charset="utf-8"><h1>${withVersions ? "Сборка " + url.searchParams.get("fixtureVersion") : "Руководство"}</h1>
         <a href="#intro">Введение</a><a href="#summary">Итоги</a>
         <article data-review-id="test-card" data-review-label="Карточка анализа"
           data-page="intro"
@@ -91,16 +101,23 @@ async function mockSite(
           <ul><li><strong>Подготовка.</strong> Прийти натощак.</li>
           <li>Записаться на приём.</li></ul>
         </article><script>
-          const route = new URL(location.href);
-          route.searchParams.delete("__notemora_view");
-          route.searchParams.delete("__notemora_thread");
-          if (${routed}) document.querySelector("article").hidden = route.hash !== "#intro";
-          parent.postMessage({type:"notemora:site-route",path:route.pathname+route.search+route.hash},"${origin}");
+          function notify() {
+            const route = new URL(location.href);
+            route.searchParams.delete("__notemora_view");
+            route.searchParams.delete("__notemora_thread");
+            route.searchParams.delete("fixtureVersion");
+            if (${routed}) document.querySelector("article").hidden = route.hash !== "#intro";
+            parent.postMessage({type:"notemora:site-route",path:route.pathname+route.search+route.hash},"${origin}");
+            dispatchEvent(new Event("notemora:route"));
+          }
+          addEventListener("hashchange", notify);
+          notify();
         </script>
         <script type="module">
           import {initReview} from "/__notemora/sdk/review.js";
-          initReview({serviceUrl:"${origin}",projectId:"fixture-project",surface:"site",
+          const widget = initReview({serviceUrl:"${origin}",projectId:"fixture-project",surface:"site",
             siteSessionPath:"/__notemora/widget",screenshots:${routed}});
+          addEventListener("notemora:route", () => widget.refreshContext());
         </script>`,
       });
     if (path.startsWith("/__notemora/sdk/") && path.endsWith(".js"))
@@ -123,7 +140,11 @@ async function mockSite(
           user: { id: "fixture", name: "Участник" },
         },
       });
-    if (path.endsWith("/threads") || path.endsWith("/attachments")) {
+    if (
+      path.endsWith("/threads") ||
+      path.endsWith("/attachments") ||
+      path.includes("/threads/")
+    ) {
       if (route.request().method() === "OPTIONS")
         return route.fulfill({
           status: 204,
@@ -133,6 +154,8 @@ async function mockSite(
             "access-control-allow-headers": "authorization, content-type",
           },
         });
+      if (path.includes("/threads/") && path.endsWith("/" + savedThread?.id))
+        return route.fulfill({ headers: siteCors, json: savedThread });
       if (path.endsWith("/attachments"))
         return route.fulfill({
           status: 201,
@@ -441,12 +464,23 @@ test("показ блока переводит на другой HTML-докум
   await widget.getByRole("button", { name: /^Комментарии/ }).click();
   await widget.getByRole("button", { name: "Эта страница" }).click();
   await widget.getByRole("button").filter({ hasText: body }).click();
-  await widget.getByRole("button", { name: "Показать блок" }).click();
-  await expect(page).toHaveURL(origin + pagePath);
-  await expectAligned(
-    widget.locator('[data-review-highlight="reveal"]'),
-    heading,
-  );
+  const listPaused = Promise.withResolvers();
+  await page.route("**/threads?**", async (route) => {
+    if (route.request().method() === "GET") await listPaused.promise;
+    await route.fallback();
+  });
+  try {
+    await widget.getByRole("button", { name: "Показать блок" }).click();
+    await expect(page).toHaveURL(origin + pagePath);
+    await expect(widget.getByText(body, { exact: true })).toBeVisible();
+    await expectAligned(
+      widget.locator('[data-review-highlight="reveal"]'),
+      heading,
+    );
+    await expect(widget.getByRole("dialog")).toBeVisible();
+  } finally {
+    listPaused.resolve();
+  }
 });
 
 test("снимок обводит элемент на отрисованной копии после скрытия полей", async ({
@@ -512,4 +546,45 @@ test("снимок обводит элемент на отрисованной �
   expect(bottom - top).toBeGreaterThan(15);
   for (const [index, coordinate] of result.frame.entries())
     expect(Math.abs(coordinate - result.target[index])).toBeLessThan(8);
+});
+
+test("выбор версии открывает нужную сборку и сохраняется в ссылке", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await mockSite(context, false, true, undefined, true);
+  await page.goto(origin + pagePath);
+  const frame = page.frameLocator("iframe");
+  const version = page.getByRole("combobox", { name: "Версия сайта" });
+  await expect(frame.getByRole("heading", { name: "Сборка 2" })).toBeVisible();
+  await expect(version).toHaveValue("2");
+  const widget = frame.locator("[data-review-widget]");
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  const toolbar = widget.getByRole("toolbar");
+  await expect(
+    toolbar.getByRole("button", { name: /Выбрать блок/ }),
+  ).toBeVisible();
+  await expect
+    .poll(async () => {
+      const picker = await version.boundingBox();
+      const controls = await toolbar.boundingBox();
+      return (
+        picker &&
+        controls &&
+        (picker.x + picker.width <= controls.x ||
+          picker.y + picker.height <= controls.y)
+      );
+    })
+    .toBe(true);
+  await version.selectOption("1");
+  await expect(frame.getByRole("heading", { name: "Сборка 1" })).toBeVisible();
+  await expect(page).toHaveURL(
+    origin + `/sites/${siteId}/guide?mode=demo&__notemora_version=1#intro`,
+  );
+  await page.reload();
+  await expect(frame.getByRole("heading", { name: "Сборка 1" })).toBeVisible();
+  await expect(version).toHaveValue("1");
+  await version.selectOption("2");
+  await expect(frame.getByRole("heading", { name: "Сборка 2" })).toBeVisible();
 });

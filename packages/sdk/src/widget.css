@@ -147,6 +147,12 @@ kbd {
   justify-content: space-between;
   gap: 12px;
 }
+@media (min-width: 601px) {
+  .panel.revealing-left {
+    right: auto;
+    left: 12px;
+  }
+}
 .panel > header strong {
   min-width: 0;
   font-size: 15px;
@@ -503,6 +509,9 @@ textarea {
     height: min(74dvh, 640px);
     border-radius: 18px 18px 0 0;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  .panel.revealing {
+    height: min(46dvh, 420px);
   }
   .toolbar {
     max-width: calc(100vw - 20px);

@@ -9,7 +9,7 @@ from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from review_platform.models import PublishedSite, PublishedSiteFile
+from review_platform.models import PublishedSite, PublishedSiteFile, PublishedSiteVersion
 from review_platform.site_documents import VIEW_PARAM, content_path
 from review_platform.sites import purge_sites
 from review_platform.time import utcnow
@@ -199,6 +199,88 @@ def test_replace_and_expiration_are_atomic(sandbox_api, project):
     with Session(app.state.engine) as db:
         purge_sites(db)
         assert db.scalar(select(PublishedSiteFile.site_id).limit(1)) is None
+
+
+def test_versions_keep_html_assets_and_comments_with_the_original_build(sandbox_api, project):
+    browser, app = sandbox_api
+    old = publish(
+        browser,
+        project,
+        archive(**{"index.html": "<h1>Первая сборка</h1>", "style.css": "body{color:red}"}),
+        spa="true",
+    ).json()
+    frame, assets, _ = open_site(browser, old, "/details")
+    first = widget(browser, assets)
+    threads = f"/api/v1/projects/{project['id']}/threads"
+    payload = new_comment()
+    payload["context"].update(surface="site", pageKey="/", url=ORIGIN + "/", sitePath="/")
+    original = browser.post(threads, json=payload, headers=first).json()
+    response = publish(
+        browser,
+        project,
+        archive(**{"index.html": "<h1>Вторая сборка</h1>", "style.css": "body{color:blue}"}),
+        site_id=old["id"],
+    )
+    assert response.status_code == 200
+    latest, latest_assets, opened = open_site(browser, old)
+    assert opened.json()["version"] == 2
+    assert [row["version"] for row in opened.json()["versions"]] == [2, 1]
+    assert "Вторая сборка" in browser.get(latest, headers=ACCEPT).text
+    assert "Первая сборка" in browser.get(frame, headers=ACCEPT).text
+    assert "color:red" in browser.get(assets + "style.css").text
+    assert "color:blue" in browser.get(latest_assets + "style.css").text
+
+    previous = browser.post(
+        "/api/site-access/sandbox", json={"siteId": old["id"], "target": "/", "version": 1}
+    )
+    assert previous.status_code == 200 and previous.json()["version"] == 1
+    assert "Первая сборка" in browser.get(previous.json()["url"], headers=ACCEPT).text
+    fallback = browser.post(
+        "/api/site-access/sandbox",
+        json={"siteId": old["id"], "target": "/details", "version": 2},
+    )
+    assert fallback.status_code == 200
+    assert urlsplit(fallback.json()["url"]).path == "/"
+    assert (
+        browser.post(
+            "/api/site-access/sandbox", json={"siteId": old["id"], "version": 3}
+        ).status_code
+        == 404
+    )
+
+    second = widget(browser, latest_assets)
+    assert browser.get(threads, headers=second).json()["threads"] == []
+    assert browser.get(f"{threads}/{original['id']}", headers=second).status_code == 404
+    assert browser.get(f"{threads}/{original['id']}", headers=first).status_code == 200
+    payload["requestId"] = str(uuid4())
+    current = browser.post(threads, json=payload, headers=second).json()
+    assert current["id"] != original["id"]
+    assert current["siteVersion"] == 2
+    assert [row["siteVersion"] for row in current["comments"]] == [2]
+    reply = browser.post(
+        f"{threads}/{original['id']}/comments",
+        json={"requestId": str(uuid4()), "body": "Ответ из кабинета"},
+    )
+    assert reply.status_code == 201
+    assert [row["siteVersion"] for row in reply.json()["comments"]] == [1, 1]
+    assert (
+        browser.post(
+            f"{threads}/{original['id']}/comments",
+            json={"requestId": str(uuid4()), "body": "Ответ из другой версии"},
+            headers=second,
+        ).status_code
+        == 404
+    )
+
+    with Session(app.state.engine) as db:
+        db.get(PublishedSiteVersion, (old["id"], 1)).published_at = utcnow() - timedelta(days=31)
+        db.commit()
+        purge_sites(db)
+        assert db.get(PublishedSiteFile, (old["id"], 1, "index.html")) is None
+        assert db.get(PublishedSiteFile, (old["id"], 2, "index.html")) is not None
+    _, _, reopened = open_site(browser, old)
+    assert [row["version"] for row in reopened.json()["versions"]] == [2]
+    assert browser.get(f"{threads}/{original['id']}").status_code == 200
 
 
 def test_views_and_widget_history_are_scoped_to_the_same_site(sandbox_api, project):

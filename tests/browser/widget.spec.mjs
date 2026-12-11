@@ -78,7 +78,7 @@ test("the keyboard can reach and select a visible SVG inside an open shadow root
   await expect(page.locator("body")).not.toHaveAttribute("data-activated");
 });
 
-test("show block temporarily uncovers and highlights its target, then restores the draft", async ({
+test("show block highlights its target while keeping the discussion and draft open", async ({
   page,
   context,
 }) => {
@@ -94,7 +94,10 @@ test("show block temporarily uncovers and highlights its target, then restores t
   await panel
     .getByRole("button", { name: "Показать блок", exact: true })
     .click();
-  await expect(panel).toBeHidden();
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole("textbox", { name: "Ответить", exact: true }),
+  ).toHaveValue("Сохранить черновик");
   const reveal = widget.locator('[data-review-highlight="reveal"]');
   await expectAligned(reveal, target);
   await page.evaluate(() => window.scrollBy(0, 60));
@@ -225,11 +228,11 @@ test("normal motion pulses the reveal and keyboard focus returns to the same act
   await expect(show).toBeFocused({ timeout: 10_000 });
 });
 
-test("interacting with the page cancels the temporary return without interrupting input", async ({
+test("interacting with the page clears the highlight and keeps the discussion open", async ({
   page,
   context,
 }) => {
-  const { panel } = await openWidget(page, context, { existing: true });
+  const { widget, panel } = await openWidget(page, context, { existing: true });
   await panel.locator(".row").click();
   await page.clock.install();
   await panel
@@ -244,7 +247,10 @@ test("interacting with the page cancels the temporary return without interruptin
   await page.clock.fastForward(5000);
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("Текст страницы");
-  await expect(panel).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(widget.locator('[data-review-highlight="reveal"]')).toHaveCount(
+    0,
+  );
 });
 
 for (const width of [320, 390, 480]) {
@@ -274,7 +280,7 @@ for (const width of [320, 390, 480]) {
     await panel
       .getByRole("button", { name: "Показать блок", exact: true })
       .click();
-    await expect(panel).toHaveCount(0);
+    await expect(panel).toBeVisible();
     await expectAligned(
       widget.locator('[data-review-highlight="reveal"]'),
       target,

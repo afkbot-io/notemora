@@ -106,6 +106,7 @@ export const threadSchema = z.object({
   id: z.string(),
   reviewId: z.string().nullish(),
   reviewClosed: z.boolean().optional(),
+  siteVersion: z.number().int().positive().nullish(),
   assignee: z.object({ id: z.string(), name: z.string() }).nullish(),
   context: z.object({
     pageTitle: z.string(),

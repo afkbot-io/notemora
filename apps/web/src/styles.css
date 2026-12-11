@@ -1218,6 +1218,35 @@ dialog form {
   border: 0;
   background: #fff;
 }
+.published-site-version {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  z-index: 1;
+  width: auto;
+  padding: 4px;
+  border: 1px solid var(--field-border);
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 4px 16px #1824381f;
+}
+
+.published-site-version select {
+  width: auto;
+  min-height: 40px;
+  font-size: 13px;
+}
+@media (max-width: 600px) {
+  .published-site-version {
+    padding: 2px;
+  }
+  .published-site-version select {
+    max-width: 98px;
+    padding-left: 6px;
+    font-size: 12px;
+  }
+}
+
 .published-site-status {
   position: fixed;
   z-index: 1;
