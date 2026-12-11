@@ -25,46 +25,6 @@ import type { CatalogTask } from "./SiteCatalogDialog";
 type Catalog = { sites: Site[]; folders: SiteFolder[] };
 
 export function Sites({
-  projects,
-  initialProject,
-  user,
-  discuss,
-}: {
-  projects: Project[];
-  initialProject: string;
-  user: SiteOwner;
-  discuss: (site: Site) => void;
-}) {
-  const [picked, setPicked] = useState(initialProject);
-  const project = projects.find((item) => item.id === picked) ?? projects[0];
-  if (!project) return <Empty title="Нет доступных проектов" />;
-
-  return (
-    <>
-      <label className="site-project">
-        Проект
-        <select
-          value={project.id}
-          onChange={(event) => setPicked(event.target.value)}
-        >
-          {projects.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <SiteCatalog
-        key={project.id}
-        project={project}
-        user={user}
-        discuss={discuss}
-      />
-    </>
-  );
-}
-
-function SiteCatalog({
   project,
   user,
   discuss,
@@ -440,33 +400,35 @@ function SiteCatalog({
             </div>
           )}
         </header>
-        <div className="site-filters">
-          <label>
-            Поиск по названию
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
-          <label>
-            Владелец
-            <select
-              value={activeOwner}
-              onChange={(event) => setOwnerFilter(event.target.value)}
-            >
-              <option value="">Все владельцы</option>
-              <option value="none">Без владельца</option>
-              {[...owners.values()]
-                .sort((a, b) => a.name.localeCompare(b.name, "ru"))
-                .map((owner) => (
-                  <option key={owner.id} value={owner.id}>
-                    {owner.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-        </div>
+        {sites.length > 0 && (
+          <div className="site-filters">
+            <label>
+              Поиск по названию
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <label>
+              Владелец
+              <select
+                value={activeOwner}
+                onChange={(event) => setOwnerFilter(event.target.value)}
+              >
+                <option value="">Все владельцы</option>
+                <option value="none">Без владельца</option>
+                {[...owners.values()]
+                  .sort((a, b) => a.name.localeCompare(b.name, "ru"))
+                  .map((owner) => (
+                    <option key={owner.id} value={owner.id}>
+                      {owner.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+        )}
         {feedback && (
           <p className="site-feedback" role="status">
             {feedback}

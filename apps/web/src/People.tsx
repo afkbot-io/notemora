@@ -1,32 +1,38 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod";
 import { message, request, userSchema } from "./api";
 import type { Project, User } from "./api";
-import { CopyButton, Modal, Notice } from "./ui";
-import { ProjectRoleSelect } from "./Projects";
+import { CopyButton, Empty, Modal, Notice } from "./ui";
+import { RoleSelect } from "./roles";
+import { useCollection } from "./useCollection";
+
+const accountsSchema = z.array(userSchema);
 
 export function People({
-  projects,
+  project,
+  inviteOnOpen,
   currentUserId,
 }: {
-  projects: Project[];
+  project?: Project;
+  inviteOnOpen: boolean;
   currentUserId: string;
 }) {
-  const [users, setUsers] = useState<User[]>([]);
-  const [adding, setAdding] = useState(false);
-  const [invitedProject, setInvitedProject] = useState("");
+  const accounts = useCollection("/users", accountsSchema);
+  const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState(inviteOnOpen);
+  const [withProject, setWithProject] = useState(
+    inviteOnOpen && Boolean(project),
+  );
   const [editingRole, setEditingRole] = useState<User>();
   const [activation, setActivation] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const reload = useCallback(
-    async () => setUsers(await request("/users", z.array(userSchema))),
-    [],
+  const users = accounts.data?.filter((user) =>
+    (user.name + " " + user.email)
+      .toLocaleLowerCase()
+      .includes(query.trim().toLocaleLowerCase()),
   );
-  useEffect(() => {
-    void reload().catch((error) => setError(message(error)));
-  }, [reload]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -41,7 +47,7 @@ export function People({
           body: {
             name: data.get("name"),
             email: data.get("email"),
-            projectId: data.get("project") || null,
+            projectId: withProject ? project?.id : null,
             projectRole: data.get("projectRole") ?? undefined,
           },
         },
@@ -52,7 +58,7 @@ export function People({
           encodeURIComponent(result.activationToken),
       );
       setAdding(false);
-      await reload();
+      accounts.reload();
     } catch (error) {
       setError(message(error));
     } finally {
@@ -66,17 +72,11 @@ export function People({
     setBusy(true);
     setError("");
     try {
-      const updated = await request(
-        `/users/${editingRole.id}/role`,
-        userSchema,
-        {
-          method: "PATCH",
-          body: { owner: role === "admin" },
-        },
-      );
-      setUsers((rows) =>
-        rows.map((user) => (user.id === updated.id ? updated : user)),
-      );
+      await request(`/users/${editingRole.id}/role`, userSchema, {
+        method: "PATCH",
+        body: { owner: role === "admin" },
+      });
+      accounts.reload();
       setEditingRole(undefined);
     } catch (error) {
       setError(message(error));
@@ -92,7 +92,7 @@ export function People({
         method: "PATCH",
         body: { active: !user.active },
       });
-      await reload();
+      accounts.reload();
     } catch (error) {
       setError(message(error));
     } finally {
@@ -121,12 +121,21 @@ export function People({
   }
   return (
     <>
-      <div className="section-toolbar">
+      <div className="workspace-toolbar">
+        <label className="workspace-search">
+          Поиск аккаунтов
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Имя или email"
+          />
+        </label>
         <button
           className="primary"
           onClick={() => {
             setError("");
-            setInvitedProject("");
+            setWithProject(false);
             setAdding(true);
           }}
         >
@@ -134,77 +143,67 @@ export function People({
         </button>
       </div>
       {error && !adding && !editingRole && <Notice>{error}</Notice>}
-      <div className="table-wrap people-table">
-        <table>
-          <thead>
-            <tr>
-              <th>Участник</th>
-              <th>Роль</th>
-              <th>Состояние</th>
-              <th>Действия</th>
-            </tr>
-          </thead>
-          <tbody>
-            {users.map((user) => (
-              <tr key={user.id}>
-                <td>
-                  <strong>{user.name}</strong>
-                  <span className="table-sub">{user.email}</span>
-                </td>
-                <td>
-                  <span className="badge">
-                    {user.owner ? "Администратор" : "Участник"}
-                  </span>
-                </td>
-                <td>
-                  <span className={"badge " + (user.active ? "success" : "")}>
+      {accounts.error && (
+        <>
+          <Notice>{accounts.error}</Notice>
+          <button onClick={accounts.reload}>Повторить</button>
+        </>
+      )}
+      {!accounts.data && !accounts.error && (
+        <p role="status">Загружаем аккаунты…</p>
+      )}
+      {users?.length === 0 && (
+        <Empty title={query ? "Аккаунты не найдены" : "Нет аккаунтов"} />
+      )}
+      {users && users.length > 0 && (
+        <ul className="workspace-list" aria-label="Аккаунты сервиса">
+          {users.map((user) => (
+            <li className="workspace-list-row" key={user.id}>
+              <div className="workspace-identity">
+                <strong>{user.name}</strong>
+                <span className="muted small">{user.email}</span>
+              </div>
+              <div className="workspace-member-role">
+                <span className="badge">
+                  {user.owner ? "Администратор сервиса" : "Участник"}
+                </span>
+                <small className="muted">
+                  {
                     {
-                      {
-                        active: "Активен",
-                        invited: "Приглашён",
-                        disabled: "Отключён",
-                      }[user.state]
-                    }
-                  </span>
-                </td>
-                <td>
-                  {user.active && user.id !== currentUserId && (
-                    <button
-                      disabled={busy}
-                      onClick={() => {
-                        setError("");
-                        setEditingRole(user);
-                      }}
-                    >
-                      Сменить роль
-                    </button>
-                  )}
-                  {!user.owner && (
-                    <>
-                      {user.state !== "invited" && (
-                        <button
-                          disabled={busy}
-                          onClick={() => void toggle(user)}
-                        >
-                          {user.active ? "Отключить" : "Включить"}
-                        </button>
-                      )}
-                      {!user.active && (
-                        <button
-                          disabled={busy}
-                          onClick={() => void renew(user)}
-                        >
-                          Новая ссылка
-                        </button>
-                      )}
-                    </>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                      active: "Активен",
+                      invited: "Приглашён",
+                      disabled: "Отключён",
+                    }[user.state]
+                  }
+                </small>
+              </div>
+              <div className="inline-actions">
+                {user.active && user.id !== currentUserId && (
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      setError("");
+                      setEditingRole(user);
+                    }}
+                  >
+                    Сменить роль
+                  </button>
+                )}
+                {!user.owner && user.state !== "invited" && (
+                  <button disabled={busy} onClick={() => void toggle(user)}>
+                    {user.active ? "Отключить" : "Включить"}
+                  </button>
+                )}
+                {!user.owner && !user.active && (
+                  <button disabled={busy} onClick={() => void renew(user)}>
+                    Новая ссылка
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       {adding && (
         <Modal title="Пригласить участника" close={() => setAdding(false)}>
           <form onSubmit={submit}>
@@ -216,29 +215,17 @@ export function People({
               Email
               <input name="email" type="email" required />
             </label>
-            {projects.length > 0 && (
+            {project && (
               <>
-                <label>
-                  Проект
-                  <select
-                    name="project"
-                    value={invitedProject}
-                    onChange={(event) => setInvitedProject(event.target.value)}
-                    aria-describedby="invite-project-help"
-                  >
-                    <option value="">Без проекта</option>
-                    {projects.map((project) => (
-                      <option key={project.id} value={project.id}>
-                        {project.name}
-                      </option>
-                    ))}
-                  </select>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={withProject}
+                    onChange={(event) => setWithProject(event.target.checked)}
+                  />
+                  Добавить в проект «{project.name}»
                 </label>
-                {invitedProject && <ProjectRoleSelect name="projectRole" />}
-                <p className="muted small" id="invite-project-help">
-                  После активации участнику будут доступны сайты выбранного
-                  проекта.
-                </p>
+                {withProject && <RoleSelect name="projectRole" role="guest" />}
               </>
             )}
             <p className="muted small">Скопируйте ссылку после создания.</p>

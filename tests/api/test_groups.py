@@ -78,6 +78,9 @@ def test_notification_is_private_and_disappears_when_group_access_is_removed(api
     assert admin.post(thread + "/comments", json=reply).status_code == 201
     assert admin.get("/api/notifications").json() == []
     rows = member.get("/api/notifications").json()
+    assert member.get("/api/notifications", params={"projectId": project["id"]}).json() == rows
+    other = admin.post("/api/projects", json={"name": "Фильтр уведомлений"}).json()
+    assert member.get("/api/notifications", params={"projectId": other["id"]}).json() == []
     assert [row["kind"] for row in rows] == ["comment", "assigned"]
     assert all(row["threadId"] == item["id"] and row["readAt"] is None for row in rows)
     action = f"/api/notifications/{rows[0]['id']}/read"

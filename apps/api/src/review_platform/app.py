@@ -265,6 +265,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/notifications", include_in_schema=False)
         @app.get("/projects", include_in_schema=False)
         @app.get("/people", include_in_schema=False)
+        @app.get("/groups", include_in_schema=False)
+        @app.get("/accounts", include_in_schema=False)
         @app.get("/tokens", include_in_schema=False)
         def index():
             return HTMLResponse(
