@@ -34,6 +34,7 @@ from .models import Credential, Project, PublishedSite, PublishedSiteFile, User
 from .schemas import ShortText, Wire
 from .site_documents import (
     CONTENT_PREFIX,
+    THREAD_PARAM,
     VIEW_PARAM,
     SandboxDocument,
     SandboxStyles,
@@ -482,6 +483,7 @@ def sandbox_asset(view_id: UUID, path: str, request: Request, db: Session = Depe
                     "cabinet": settings.web_origin,
                     "prefix": prefix,
                     "param": VIEW_PARAM,
+                    "threadParam": THREAD_PARAM,
                     "viewId": str(view_id),
                 }
             ),
@@ -624,13 +626,16 @@ class SiteSandboxMiddleware:
 
 
 RUNTIME = r"""(() => {
-  const { cabinet, prefix, param, viewId } = __CONFIG_OBJECT__;
+  const { cabinet, prefix, param, threadParam, viewId } = __CONFIG_OBJECT__;
   const fetchNative = window.fetch.bind(window);
   const current = () => new URL(location.href);
   const withView = url => { url.searchParams.set(param, viewId); return url.href; };
   const notify = () => {
     const url = current();
-    url.searchParams.delete(param);
+    url.search = url.search.slice(1).split("&").filter(part => {
+      const key = new URLSearchParams(part).keys().next().value;
+      return key !== param && key !== threadParam;
+    }).join("&");
     if (parent !== window) parent.postMessage({type: "notemora:site-route", path: url.pathname + url.search + url.hash}, cabinet);
     dispatchEvent(new Event("notemora:route"));
   };

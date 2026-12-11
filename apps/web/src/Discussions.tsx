@@ -16,7 +16,7 @@ import { SiteReviews } from "./SiteReviews";
 import { sourceName, ThreadGroups } from "./ThreadGroups";
 import { Empty, Notice } from "./ui";
 
-/** Ссылка Storybook восстанавливает только безопасный id истории, без исходных query-параметров. */
+/** Ссылка на сайт открывает сохранённый маршрут и привязанный комментарий. */
 function sourceLink(thread: Thread) {
   if (!thread.context.url) return "";
   const url = new URL(thread.context.url);
@@ -25,12 +25,18 @@ function sourceLink(thread: Thread) {
     const extra = page.startsWith(url.pathname)
       ? page.slice(url.pathname.length)
       : "";
-    const route =
+    const legacyRoute =
       /^\?id=[a-z0-9_-]{1,160}$/i.test(extra) &&
       url.pathname.endsWith("/iframe.html")
         ? extra
         : (extra.match(/^#!?\/[^?#]*$/)?.[0] ?? "");
-    return `/sites/${thread.context.siteId}${url.pathname}${route}`;
+    const path = thread.context.sitePath ?? url.pathname + legacyRoute;
+    const target = new URL(path, location.origin);
+    if (!path.startsWith("/") || target.origin !== location.origin) return "";
+    if (z.uuid().safeParse(thread.id).success)
+      target.search +=
+        (target.search ? "&" : "?") + "__notemora_thread=" + thread.id;
+    return `/sites/${thread.context.siteId}${target.pathname}${target.search}${target.hash}`;
   }
   if (thread.context.surface === "storybook")
     url.searchParams.set("id", thread.context.pageKey);
@@ -749,8 +755,15 @@ export function Discussions({
                       target="_blank"
                       rel="noreferrer"
                     >
-                      Открыть страницу
+                      {thread.context.surface === "site"
+                        ? "Открыть блок"
+                        : "Открыть страницу"}
                     </a>
+                  )}
+                  {thread.context.sitePath && (
+                    <span className="thread-route">
+                      {thread.context.sitePath}
+                    </span>
                   )}
                 </div>
                 <details className="thread-anchor">

@@ -6,9 +6,10 @@ from collections.abc import Callable
 from html import escape
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 
 VIEW_PARAM = "__notemora_view"
+THREAD_PARAM = "__notemora_thread"
 CONTENT_PREFIX = "/__notemora/content/"
 LEGACY_WIDGET = '<script type="module" src="/__notemora/widget.js"></script>'
 CSS_STRING = r"""(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')"""
@@ -51,14 +52,64 @@ def view_target(origin: str, target: str, view_id: str) -> str:
     outer = urlsplit(origin)
     target_url = urlsplit(origin + target)
     query = [
-        (key, value)
-        for key, value in parse_qsl(target_url.query, keep_blank_values=True)
-        if key != VIEW_PARAM
+        part
+        for part in target_url.query.split("&")
+        if part and unquote_plus(part.partition("=")[0]) != VIEW_PARAM
     ]
-    query.append((VIEW_PARAM, view_id))
+    query.append(f"{VIEW_PARAM}={view_id}")
     return urlunsplit(
-        (outer.scheme, outer.netloc, target_url.path, urlencode(query), target_url.fragment)
+        (outer.scheme, outer.netloc, target_url.path, "&".join(query), target_url.fragment)
     )
+
+
+_PRIVATE_PARAM = re.compile(
+    r"token|secret|password|credential|session|signature|authorization|apikey|cookie|email|jwt|bearer|"
+    r"^(auth|code|accesscode|state|csrf|otp|nonce|sig|sid|key|pass|pin|username|assertion|login|hmac)$",
+    re.I,
+)
+
+
+def _route_query(query: str) -> str:
+    parts = []
+    for part in query.split("&"):
+        key, _, value = part.partition("=")
+        key, value = unquote_plus(key), unquote_plus(value)
+        if (
+            re.fullmatch(r"[a-z0-9_.\[\]-]{1,64}", key, re.I)
+            and not key.lower().startswith("__notemora_")
+            and not _PRIVATE_PARAM.search(re.sub(r"[^a-z0-9]", "", key, flags=re.I))
+            and not re.search(
+                r"^eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.|rv_(session|pat|site|widget|view)_|"
+                r"[\x00-\x1f\x7f]|(?:^|[?&#])(token|password|secret|code)=",
+                value,
+                re.I,
+            )
+        ):
+            parts.append(part)
+    return "&".join(parts)
+
+
+def stored_site_path(value: str) -> str | None:
+    """Проверяет относительную ссылку и отбрасывает секретные параметры."""
+    if not value.startswith("/") or value.startswith("//") or re.search(r"[\x00-\x20\x7f]", value):
+        return None
+    parts = urlsplit(value)
+    decoded_path = unquote(parts.path)
+    if (
+        decoded_path.startswith("//")
+        or "\\" in decoded_path
+        or re.search(r"[\x00-\x1f\x7f]", decoded_path)
+        or any(
+            part.lower() in {".", "..", "sites", "__notemora"} for part in decoded_path.split("/")
+        )
+    ):
+        return None
+    anchor, _, fragment_query = parts.fragment.partition("?")
+    fragment = ""
+    if re.fullmatch(r"!?[\w./~+-]+", unquote(anchor)):
+        clean_query = _route_query(fragment_query)
+        fragment = anchor + (f"?{clean_query}" if clean_query else "")
+    return urlunsplit(("", "", parts.path, _route_query(parts.query), fragment))
 
 
 class SandboxStyles:

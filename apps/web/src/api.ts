@@ -92,6 +92,7 @@ export const threadSchema = z.object({
     surface: z.string(),
     siteId: z.string().optional(),
     siteName: z.string().optional(),
+    sitePath: z.string().optional(),
     build: z.string(),
     url: z.string().optional(),
   }),

@@ -24,6 +24,7 @@ from .models import (
 )
 from .roles import can_manage_project
 from .schemas import CreateThread, Reply
+from .site_documents import stored_site_path
 from .sites import SITE_TTL, purge_sites
 from .storage import Storage
 from .time import utcnow
@@ -143,11 +144,18 @@ def visible_thread(principal: Principal):
 
 
 def safe_context(db: Session, project_id: str, context: dict, principal: Principal) -> dict:
-    """Разрешает только origin проекта; query и fragment исключаются из снимка страницы."""
+    """Проверяет origin проекта, сохраняя адрес перехода только для sandbox."""
     value = context.get("url", "")
     site_id = principal.credential.site_id
+    path = context.pop("sitePath", None)
     if site_id:
         context = {**context, "siteId": site_id}
+        if path is not None:
+            route = stored_site_path(path)
+            if route is None:
+                raise HTTPException(422, "Адрес раздела сайта недействителен")
+            context["sitePath"] = route
+            context["pageKey"] = route if len(route) <= 300 else "site:" + digest(route)
     if value:
         parts = urlsplit(value)
         origin = f"{parts.scheme}://{parts.netloc}"
@@ -191,6 +199,8 @@ def add_message(
 ) -> Thread:
     """Сохраняет сообщение один раз. Повтор удалённого/истёкшего сообщения даёт 409."""
     data = payload.model_dump(mode="json", by_alias=True)
+    if "context" in data and data["context"].get("sitePath") is None:
+        data["context"].pop("sitePath", None)
     site_id = principal.credential.site_id
     parent_id = data.get("parentCommentId")
     if parent_id is None:

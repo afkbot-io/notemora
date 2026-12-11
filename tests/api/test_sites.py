@@ -95,6 +95,40 @@ def widget(browser, assets):
     return {"Origin": "null", "Authorization": "Bearer " + grant.json()["accessToken"]}
 
 
+def test_sandbox_comments_store_the_exact_route_without_service_or_secret_parameters(
+    sandbox_api, project
+):
+    browser, _ = sandbox_api
+    site = publish(browser, project, spa="true").json()
+    _, assets, _ = open_site(browser, site, "/guide?mode=demo#transition")
+    headers = widget(browser, assets)
+    thread_url = f"/api/v1/projects/{project['id']}/threads"
+    payload = new_comment()
+    payload["context"].update(
+        surface="site",
+        pageKey="/guide",
+        url=ORIGIN + "/guide?token=hidden-from-url",
+        sitePath="/guide?mode=demo&token=secret&__notemora_view=fixture#transition?chapter=2&password=hidden",
+    )
+    saved = browser.post(thread_url, json=payload, headers=headers)
+    assert saved.status_code == 201, saved.text
+    context = saved.json()["context"]
+    assert context["sitePath"] == "/guide?mode=demo#transition?chapter=2"
+    assert context["pageKey"] == context["sitePath"]
+    assert context["url"] == ORIGIN + "/guide"
+    assert (
+        browser.post(thread_url, json=payload, headers=headers).json()["id"] == saved.json()["id"]
+    )
+    payload["requestId"] = str(uuid4())
+    payload["context"]["sitePath"] = "/guide?mode=other#transition?chapter=2"
+    assert (
+        browser.post(thread_url, json=payload, headers=headers).json()["id"] != saved.json()["id"]
+    )
+    payload["requestId"] = str(uuid4())
+    payload["context"]["sitePath"] = "/%2Fexternal.example.test"
+    assert browser.post(thread_url, json=payload, headers=headers).status_code == 422
+
+
 def test_sandbox_publishes_without_wildcard_and_keeps_cabinet_private(sandbox_api, project):
     browser, app = sandbox_api
     response = publish(browser, project, spa="true")

@@ -12,6 +12,7 @@ export const contextSchema = z.object({
   surface: z.enum(["app", "storybook", "site"]),
   siteId: z.string().optional(),
   siteName: z.string().optional(),
+  sitePath: z.string().optional(),
   pageKey: z.string(),
   pageTitle: z.string(),
   build: z.string(),
