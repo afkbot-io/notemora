@@ -237,6 +237,7 @@ export function App() {
           {tab === "sites" && (
             <Sites
               projects={projects}
+              user={me.user}
               initialProject={siteProject}
               discuss={(site) => {
                 setDiscussionSite(site);

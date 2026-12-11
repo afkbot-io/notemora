@@ -39,6 +39,7 @@ test.beforeEach(async ({ context }) => {
       "/api/tokens": [token],
       "/api/auth/sessions": [],
       [`/api/v1/projects/${projectId}/sites`]: [],
+      [`/api/v1/projects/${projectId}/site-folders`]: [],
     };
     if (path in responses) return route.fulfill({ json: responses[path] });
     const asset =
@@ -610,4 +611,100 @@ test("ссылка из уведомления сохраняет обсужде
     .fill("Доставка");
   await expect(title).toHaveCount(0);
   expect(new URL(page.url()).searchParams.has("thread")).toBe(false);
+});
+
+test("каталог сайтов с подпапками, переносом и фильтром по владельцу помещается на телефоне", async ({
+  page,
+}) => {
+  const base = `${origin}/api/v1/projects/${projectId}`;
+  const published = {
+    id: "prototype",
+    projectId,
+    name: "Корзина",
+    version: 1,
+    spa: false,
+    url: `${origin}/sites/prototype/`,
+    publishedAt: "2026-12-09T10:00:00Z",
+    expiresAt: "2027-01-08T10:00:00Z",
+    folderId: "design",
+    owner: { id: "owner", name: "Владелец" },
+  };
+  const draft = {
+    ...published,
+    id: "draft",
+    name: "Черновик",
+    url: `${origin}/sites/draft/`,
+    owner: null,
+    folderId: null,
+  };
+  const sites = [published, draft];
+  const folders = [{ id: "design", name: "Дизайн", parentId: null }];
+  await page.route(base + "/site-folders", async (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: folders });
+    const data = route.request().postDataJSON();
+    expect(data).toEqual({ name: "Корзина и оплата", parentId: "design" });
+    const result = { ...data, id: "checkout" };
+    folders.push(result);
+    return route.fulfill({ status: 201, json: result });
+  });
+  await page.route(base + "/sites", (route) => route.fulfill({ json: sites }));
+  await page.route(base + "/sites/prototype", (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    expect(route.request().postDataJSON()).toEqual({ folderId: "checkout" });
+    published.folderId = "checkout";
+    return route.fulfill({ json: published });
+  });
+
+  await page.setViewportSize({ width: 390, height: 840 });
+  await page.goto(`${origin}/sites`);
+  const tree = page.getByRole("navigation", { name: "Папки сайтов" });
+  await page
+    .getByRole("combobox", { name: "Владелец", exact: true })
+    .selectOption("none");
+  await expect(page.getByRole("link", { name: "Черновик" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Корзина", exact: true }),
+  ).toHaveCount(0);
+  await page
+    .getByRole("combobox", { name: "Владелец", exact: true })
+    .selectOption("owner");
+
+  await tree.getByRole("button", { name: "Папки", exact: true }).click();
+  await tree.getByRole("button", { name: "Дизайн", exact: true }).click();
+  await page.getByRole("button", { name: "Новая подпапка" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Родительская папка")).toHaveValue("design");
+  await dialog.getByLabel("Название").fill("Корзина и оплата");
+  await dialog.getByRole("button", { name: "Создать папку" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Корзина и оплата", exact: true }),
+  ).toBeVisible();
+
+  await tree.getByRole("button", { name: "Папки", exact: true }).click();
+  await tree.getByRole("button", { name: "Дизайн", exact: true }).click();
+  await page.getByLabel("Действия с сайтом «Корзина»").click();
+  await page.getByRole("button", { name: "Переместить сайт" }).click();
+  await dialog.getByLabel("Куда переместить").selectOption("checkout");
+  await dialog
+    .getByRole("button", { name: "Переместить", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toHaveText("Сайт перемещён.");
+  await expect(
+    page.getByRole("link", { name: "Корзина", exact: true }),
+  ).toHaveCount(0);
+  await tree.getByRole("button", { name: "Папки", exact: true }).click();
+  await tree
+    .getByRole("button", { name: "Корзина и оплата", exact: true })
+    .click();
+  await expect(
+    page.getByRole("link", { name: "Корзина", exact: true }),
+  ).toHaveAttribute("href", published.url);
+  await page.getByRole("button", { name: "Опубликовать ZIP" }).click();
+  await expect(
+    dialog.getByRole("combobox", { name: "Папка", exact: true }),
+  ).toHaveValue("checkout");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
 });

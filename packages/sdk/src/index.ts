@@ -195,6 +195,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let pickerControlBase: Element | undefined;
   let reveal: { key: string; pageKey: string; keyboard: boolean } | undefined;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
+  let blockWait: ReturnType<typeof setTimeout> | undefined;
   let pageKey = pageIdentity(context());
   const initialThread = options.siteSessionPath
     ? new URL(location.href).searchParams.get(SITE_THREAD_PARAM)
@@ -314,7 +315,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
             threadId: found.id,
           };
           requestAnimationFrame(() => {
-            if (!destroyed) showBlock();
+            if (!destroyed && selected?.threadId === found.id) showBlock(true);
           });
         }
       } else if (selected) {
@@ -555,41 +556,100 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     location.assign(destination.href);
     return true;
   }
-  function showBlock() {
-    if (!selected) return;
-    const current = context();
-    if (!samePage(selected.context, current)) {
-      if (openSiteThread(savedSitePath(selected.context), selected.threadId))
-        return;
-      error = "Откройте исходную страницу: " + selected.context.pageTitle;
-      render();
-      return;
-    }
-    const node = locate(selected.anchor);
-    if (!node) {
-      error = "Блок не найден в этой версии. Исходный снимок сохранён.";
-      render();
-      return;
-    }
-    if (
-      node.closest('[hidden],[inert],[aria-hidden="true"]') ||
-      !node.getClientRects().length ||
-      getComputedStyle(node).visibility === "hidden"
+  function revealable(node: Element) {
+    const accordions: HTMLDetailsElement[] = [];
+    let child: Element | undefined;
+    for (
+      let ancestor: Element | null = node;
+      ancestor;
+      ancestor = renderedParent(ancestor)
     ) {
+      if (ancestor.matches('[hidden],[inert],[aria-hidden="true"]'))
+        return false;
       if (
-        !selected.context.sitePath &&
-        openSiteThread(sectionPath(node), selected.threadId)
-      )
+        child &&
+        ancestor instanceof HTMLDetailsElement &&
+        !ancestor.open &&
+        ancestor.querySelector(":scope > summary") !== child
+      ) {
+        accordions.unshift(ancestor);
+      }
+      child = ancestor;
+    }
+    for (const accordion of accordions) accordion.open = true;
+    return Boolean(
+      node.getClientRects().length &&
+      getComputedStyle(node).visibility === "visible",
+    );
+  }
+  function showBlock(afterNavigation = false) {
+    clearBlockWait();
+    const selection = selected;
+    if (!selection) return;
+    const current = context();
+    if (!samePage(selection.context, current)) {
+      if (openSiteThread(savedSitePath(selection.context), selection.threadId))
         return;
-      error = "Блок сейчас скрыт на странице.";
+      error = "Откройте исходную страницу: " + selection.context.pageTitle;
       render();
       return;
     }
+    const identity = pageIdentity(current);
+    const keyboard = shadow.activeElement?.matches(":focus-visible") ?? false;
+    const deadline = performance.now() + 2500;
+    const attempt = () => {
+      if (
+        destroyed ||
+        !enabled ||
+        !active ||
+        !panel ||
+        selected !== selection ||
+        pageIdentity(context()) !== identity
+      ) {
+        clearBlockWait();
+        render();
+        return;
+      }
+      const node = locate(selection.anchor);
+      if (node && revealable(node)) {
+        revealBlock(node, identity, keyboard);
+        return;
+      }
+      if (
+        node &&
+        !selection.context.sitePath &&
+        openSiteThread(sectionPath(node), selection.threadId)
+      ) {
+        clearBlockWait();
+        return;
+      }
+      if ((!node || afterNavigation) && performance.now() < deadline) {
+        const first = blockWait === undefined;
+        blockWait = setTimeout(attempt, 120);
+        if (first) {
+          error = "";
+          render();
+        }
+        return;
+      }
+      clearBlockWait();
+      error = node
+        ? "Блок сейчас скрыт на странице."
+        : "Блок не найден в этой версии. Исходный снимок сохранён.";
+      render();
+    };
+    attempt();
+  }
+  function clearBlockWait() {
+    clearTimeout(blockWait);
+    blockWait = undefined;
+  }
+  function revealBlock(node: Element, identity: string, keyboard: boolean) {
     cancelReveal();
     reveal = {
       key: currentKey(),
-      pageKey: pageIdentity(current),
-      keyboard: shadow.activeElement?.matches(":focus-visible") ?? false,
+      pageKey: identity,
+      keyboard,
     };
     panel = false;
     picking = false;
@@ -604,6 +664,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     revealTimer = setTimeout(() => finishReveal(), 3000);
   }
   function cancelReveal() {
+    clearBlockWait();
     if (revealTimer !== undefined) clearTimeout(revealTimer);
     revealTimer = undefined;
     reveal = undefined;
@@ -1004,7 +1065,10 @@ export function initReview(options: ReviewOptions): ReviewWidget {
               ),
             );
           const controls = element("div", "", "controls");
-          const show = action("Показать блок", showBlock);
+          const show = action(blockWait ? "Ищем блок…" : "Показать блок", () =>
+            showBlock(),
+          );
+          if (blockWait) show.setAttribute("aria-busy", "true");
           show.dataset.focus = "show-block";
           show.prepend(icon("target"));
           controls.append(show);
@@ -1327,7 +1391,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   }
   function captureEvent(event: Event) {
     if (!enabled || inside(event)) return;
-    if (reveal && event.type === "pointerdown") {
+    if ((reveal || blockWait !== undefined) && event.type === "pointerdown") {
       cancelReveal();
       render();
     }

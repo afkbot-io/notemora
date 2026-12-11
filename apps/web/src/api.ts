@@ -50,9 +50,19 @@ export const tokenSchema = z.object({
   lastUsedAt: z.string().nullable(),
   revoked: z.boolean(),
 });
+export const siteFolderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  parentId: z.string().nullable(),
+});
+export type SiteFolder = z.infer<typeof siteFolderSchema>;
+const siteOwnerSchema = userSchema.pick({ id: true, name: true });
+export type SiteOwner = z.infer<typeof siteOwnerSchema>;
 export const siteSchema = z.object({
   id: z.string(),
   projectId: z.string(),
+  folderId: z.string().nullable().default(null),
+  owner: siteOwnerSchema.nullable().default(null),
   name: z.string(),
   version: z.number(),
   spa: z.boolean(),

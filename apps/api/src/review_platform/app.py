@@ -14,7 +14,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
-from . import auth_routes, keycloak_routes, project_routes, review_routes, site_routes
+from . import auth_routes, keycloak_routes, project_routes, review_routes, site_folders, site_routes
 from .config import Settings
 from .models import ProjectOrigin
 from .remote_mcp import RemoteMcp, remote_mcp_lifespan
@@ -200,6 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(group_router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)
+    app.include_router(site_folders.router)
     from .notification_routes import router as notification_router
     from .site_review_routes import router as site_review_router
 

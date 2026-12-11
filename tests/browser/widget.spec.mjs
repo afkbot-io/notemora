@@ -332,3 +332,92 @@ test.describe("touch selection", () => {
     await expect(page.locator("body")).not.toHaveAttribute("data-activated");
   });
 });
+
+test("показ блока ждёт компонент, который появился после начала перехода", async ({
+  page,
+  context,
+}) => {
+  const { widget, panel, target } = await openWidget(page, context, {
+    existing: true,
+  });
+  await panel.locator(".row").click();
+  await target.evaluate((node) => {
+    const placeholder = document.createComment("loading");
+    node.replaceWith(placeholder);
+    document.addEventListener(
+      "fixture-component-ready",
+      () => placeholder.replaceWith(node),
+      { once: true },
+    );
+  });
+  await panel
+    .getByRole("button", { name: "Показать блок", exact: true })
+    .click();
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("fixture-component-ready")),
+  );
+  await expectAligned(
+    widget.locator('[data-review-highlight="reveal"]'),
+    target,
+  );
+});
+
+test("показ блока раскрывает HTML-аккордеон и прокручивает вложенный контейнер", async ({
+  page,
+  context,
+}) => {
+  const { widget, panel, target } = await openWidget(page, context, {
+    existing: true,
+  });
+  await panel.locator(".row").click();
+  await target.evaluate((node) => {
+    const scroll = document.createElement("section");
+    scroll.id = "fixture-scroll";
+    scroll.style.cssText = "height:220px; width:500px; overflow:auto";
+    const filler = document.createElement("div");
+    filler.style.height = "600px";
+    const accordion = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Параметры доставки";
+    node.before(scroll);
+    scroll.append(filler, accordion);
+    accordion.append(summary, node);
+  });
+  await panel
+    .getByRole("button", { name: "Показать блок", exact: true })
+    .click();
+  await expect(page.locator("#fixture-scroll details")).toHaveAttribute(
+    "open",
+    "",
+  );
+  await expect
+    .poll(() =>
+      page.locator("#fixture-scroll").evaluate((node) => node.scrollTop),
+    )
+    .toBeGreaterThan(300);
+  await expectAligned(
+    widget.locator('[data-review-highlight="reveal"]'),
+    target,
+  );
+});
+
+test("показ блока работает в Storybook по ключу истории", async ({
+  page,
+  context,
+}) => {
+  const { widget, panel, target } = await openWidget(page, context, {
+    existing: true,
+    surface: "storybook",
+    pageKey: "checkout--delivery",
+    pageUrl: "http://127.0.0.1:5999/iframe.html?id=checkout--delivery",
+    belowFold: true,
+  });
+  await panel.locator(".row").click();
+  await panel
+    .getByRole("button", { name: "Показать блок", exact: true })
+    .click();
+  await expectAligned(
+    widget.locator('[data-review-highlight="reveal"]'),
+    target,
+  );
+});

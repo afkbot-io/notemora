@@ -180,12 +180,28 @@ class LoginAttempt(Base):
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class SiteFolder(Base):
+    __tablename__ = "site_folders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    parent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("site_folders.id", ondelete="SET NULL"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(160))
+
+
 class PublishedSite(Base):
     __tablename__ = "published_sites"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     project_id: Mapped[str] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True
     )
+    folder_id: Mapped[str | None] = mapped_column(
+        ForeignKey("site_folders.id", ondelete="SET NULL"), index=True
+    )
+    owner_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     name: Mapped[str] = mapped_column(String(160))
     version: Mapped[int] = mapped_column(Integer)
     spa: Mapped[bool] = mapped_column(Boolean)

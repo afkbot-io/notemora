@@ -25,12 +25,11 @@ from .auth import (
     db_session,
     digest,
     project_role,
-    require_project_team,
-    require_scope,
     secret,
 )
 from .config import Settings
-from .models import Credential, Project, PublishedSite, PublishedSiteFile, User
+from .group_access import effective_role
+from .models import Credential, PublishedSite, PublishedSiteFile, User
 from .schemas import ShortText, Wire
 from .site_documents import (
     CONTENT_PREFIX,
@@ -41,6 +40,7 @@ from .site_documents import (
     content_path,
     view_target,
 )
+from .site_folders import lock_catalog, project_catalog_access, publisher, site_folder
 from .sites import (
     MAX_ARCHIVE,
     MAX_ENTRIES,
@@ -81,26 +81,39 @@ class PublishSiteFiles(Wire):
     spa: bool = False
 
 
+class PublishSiteInFolder(PublishSiteFiles):
+    folder_id: UUID | None = None
+
+
+class SiteMetadata(Wire):
+    folder_id: UUID | None = None
+    owner_id: UUID | None = None
+
+
 @dataclass
 class SiteUpload:
     file: UploadFile
     name: str
     spa: bool
+    folder_id: UUID | None
 
 
 def upload_form(
     file: Annotated[UploadFile, File()],
     name: Annotated[str, Form(min_length=1, max_length=160)],
     spa: Annotated[bool, Form()] = False,
+    folder_id: Annotated[UUID | None, Form(alias="folderId")] = None,
 ) -> SiteUpload:
-    return SiteUpload(file, name, spa)
+    return SiteUpload(file, name, spa, folder_id)
 
 
-def site_json(settings: Settings, site: PublishedSite) -> dict:
+def site_json(settings: Settings, site: PublishedSite, owner_name: str | None) -> dict:
     active = site.expires_at > utcnow()
     return {
         "id": site.id,
         "projectId": site.project_id,
+        "folderId": site.folder_id,
+        "owner": {"id": site.owner_id, "name": owner_name} if owner_name is not None else None,
         "name": site.name,
         "version": site.version,
         "spa": site.spa,
@@ -124,32 +137,24 @@ def list_sites(
     principal: Principal = Depends(authenticate),
     db: Session = Depends(db_session),
 ):
-    if principal.credential.kind == "widget":
-        raise HTTPException(403, "Список сайтов доступен в кабинете или по PAT")
-    project_role(db, principal, str(project_id))
-    if "sites:publish" not in principal.credential.scopes:
-        require_scope(principal, "comments:read")
+    project_catalog_access(db, principal, str(project_id))
     now = utcnow()
     visible = PublishedSite.expires_at > now
     if include_expired:
         visible = or_(visible, has_site_history(now))
-    rows = db.scalars(
-        select(PublishedSite)
+    rows = db.execute(
+        select(PublishedSite, User.name)
+        .outerjoin(User, User.id == PublishedSite.owner_id)
         .where(PublishedSite.project_id == str(project_id), visible)
         .order_by(PublishedSite.published_at.desc(), PublishedSite.id)
     )
-    return [site_json(request.app.state.settings, row) for row in rows]
-
-
-def publisher(db: Session, principal: Principal, project_id: str) -> None:
-    require_scope(principal, "sites:publish")
-    require_project_team(project_role(db, principal, project_id))
+    return [site_json(request.app.state.settings, site, name) for site, name in rows]
 
 
 @router.post(project_path + "/files", status_code=201)
 def publish_files(
     project_id: UUID,
-    body: PublishSiteFiles,
+    body: PublishSiteInFolder,
     request: Request,
     principal: Principal = Depends(authenticate),
     db: Session = Depends(db_session),
@@ -162,6 +167,8 @@ def publish_files(
         load_site_files(body.files),
         body.name,
         body.spa,
+        owner_id=principal.user.id,
+        folder_id=body.folder_id,
     )
 
 
@@ -202,6 +209,8 @@ def publish(
         unpack_site(upload.file.file.read(MAX_ARCHIVE + 1)),
         upload.name,
         upload.spa,
+        owner_id=principal.user.id,
+        folder_id=upload.folder_id,
     )
 
 
@@ -215,6 +224,8 @@ def replace(
     db: Session = Depends(db_session),
 ):
     publisher(db, principal, str(project_id))
+    if upload.folder_id is not None:
+        raise HTTPException(422, "Переместите сайт отдельно от обновления сборки")
     return save_site(
         db,
         request.app.state.settings,
@@ -234,13 +245,17 @@ def save_site(
     name: str,
     spa: bool,
     site_id: str | None = None,
+    *,
+    owner_id: str | None = None,
+    folder_id: UUID | None = None,
 ) -> dict:
     if settings.environment == "production" and not sdk_source(settings, "review.js").is_file():
         raise HTTPException(503, "Сборка виджета Notemora недоступна на сервере")
     if not name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name):
         raise HTTPException(422, "Укажите название сайта без управляющих символов")
     if site_id is None:
-        db.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
+        lock_catalog(db, project_id)
+        destination = site_folder(db, project_id, folder_id)
         count = db.scalar(
             select(func.count())
             .select_from(PublishedSite)
@@ -248,7 +263,9 @@ def save_site(
         )
         if count >= MAX_SITES:
             raise HTTPException(409, "В проекте может быть до 10 активных сайтов")
-        site = PublishedSite(project_id=project_id, version=1)
+        site = PublishedSite(
+            project_id=project_id, version=1, owner_id=owner_id, folder_id=destination
+        )
         db.add(site)
     else:
         site = db.scalar(
@@ -271,7 +288,47 @@ def save_site(
             for path, content in files.items()
         ]
     )
-    result = site_json(settings, site)
+    result = serialize_site(db, settings, site)
+    db.commit()
+    return result
+
+
+def serialize_site(db: Session, settings: Settings, site: PublishedSite) -> dict:
+    name = db.scalar(select(User.name).where(User.id == site.owner_id)) if site.owner_id else None
+    return site_json(settings, site, name)
+
+
+@router.patch(project_path + "/{site_id}")
+def edit_site_metadata(
+    project_id: UUID,
+    site_id: UUID,
+    body: SiteMetadata,
+    request: Request,
+    principal: Principal = Depends(authenticate),
+    db: Session = Depends(db_session),
+):
+    scope = str(project_id)
+    publisher(db, principal, scope)
+    lock_catalog(db, scope)
+    site = db.scalar(
+        select(PublishedSite)
+        .where(PublishedSite.id == str(site_id), PublishedSite.project_id == scope)
+        .with_for_update()
+    )
+    if site is None or site.expires_at <= utcnow():
+        raise HTTPException(404, "Активный сайт недоступен")
+    if "folder_id" in body.model_fields_set:
+        site.folder_id = site_folder(db, scope, body.folder_id)
+    if "owner_id" in body.model_fields_set:
+        user = db.get(User, str(body.owner_id)) if body.owner_id else None
+        if body.owner_id and (
+            user is None
+            or not user.active
+            or (user.id != principal.user.id and effective_role(db, scope, user.id) is None)
+        ):
+            raise HTTPException(422, "Выберите активного участника проекта")
+        site.owner_id = user.id if user else None
+    result = serialize_site(db, request.app.state.settings, site)
     db.commit()
     return result
 
