@@ -43,6 +43,7 @@ export const commentSchema = z.object({
 });
 export const threadSchema = z.object({
   id: z.string(),
+  reviewClosed: z.boolean().optional(),
   context: contextSchema,
   anchor: anchorSchema,
   comments: z.array(commentSchema),

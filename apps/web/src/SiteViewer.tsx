@@ -1,9 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { message, request } from "./api";
+import { SITE_VERSION_PARAM, splitSiteTarget } from "./site-version";
 import { Notice } from "./ui";
 
-const openSchema = z.object({ url: z.string().url(), name: z.string() });
+const openSchema = z.object({
+  url: z.string().url(),
+  name: z.string(),
+  version: z.number().int().positive().optional(),
+  latestVersion: z.number().int().positive().optional(),
+  versions: z
+    .array(
+      z.object({
+        version: z.number().int().positive(),
+        publishedAt: z.string(),
+      }),
+    )
+    .default([]),
+});
 const routeEvent = z.object({
   type: z.literal("notemora:site-route"),
   path: z.string().max(2048),
@@ -26,24 +40,38 @@ export function SiteViewer({
   const [ready, setReady] = useState(false);
   const [delayed, setDelayed] = useState(false);
   const iframe = useRef<HTMLIFrameElement>(null);
-  const currentTarget = useRef(target);
+  const initial = useRef(splitSiteTarget(target));
+  const currentTarget = useRef(initial.current.target);
+  const pinnedVersion = useRef(initial.current.version);
+  const [switching, setSwitching] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     void request("/site-access/sandbox", openSchema, {
       method: "POST",
-      body: { siteId, target: currentTarget.current },
+      body: {
+        siteId,
+        target: currentTarget.current,
+        ...(pinnedVersion.current !== null && {
+          version: pinnedVersion.current,
+        }),
+      },
       signal: controller.signal,
     })
       .then((view) => {
         if (controller.signal.aborted) return;
         if (new URL(view.url).origin !== location.origin)
           throw new Error("Сайт находится на другом домене.");
+        setReady(false);
+        setDelayed(false);
         setAccess({ kind: "open", view });
       })
       .catch((error) => {
         if (!controller.signal.aborted)
           setAccess({ kind: "error", detail: message(error) });
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setSwitching(false);
       });
     return () => controller.abort();
   }, [siteId, attempt]);
@@ -73,12 +101,22 @@ export function SiteViewer({
         .split("&")
         .filter((part) => {
           const key = new URLSearchParams(part).keys().next().value;
-          return key !== "__notemora_view" && key !== "__notemora_thread";
+          return (
+            key !== "__notemora_view" &&
+            key !== "__notemora_thread" &&
+            key !== SITE_VERSION_PARAM
+          );
         })
         .join("&");
       currentTarget.current = next.pathname + next.search + next.hash;
       setReady(true);
-      const path = `/sites/${siteId}${currentTarget.current}`;
+      if (pinnedVersion.current !== null)
+        next.search +=
+          (next.search ? "&" : "?") +
+          SITE_VERSION_PARAM +
+          "=" +
+          pinnedVersion.current;
+      const path = `/sites/${siteId}${next.pathname}${next.search}${next.hash}`;
       if (location.pathname + location.search + location.hash !== path)
         history.replaceState(null, "", path);
     }
@@ -96,6 +134,17 @@ export function SiteViewer({
     setAccess({ kind: "loading" });
     setReady(false);
     setDelayed(false);
+    setAttempt((value) => value + 1);
+  }
+
+  function chooseVersion(version: number) {
+    const url = new URL(currentTarget.current, location.origin);
+    if (url.searchParams.has("__notemora_thread")) {
+      url.searchParams.delete("__notemora_thread");
+      currentTarget.current = url.pathname + url.search + url.hash;
+    }
+    pinnedVersion.current = version;
+    setSwitching(true);
     setAttempt((value) => value + 1);
   }
 
@@ -120,13 +169,36 @@ export function SiteViewer({
 
   return (
     <main className="published-site-viewer">
-      {!ready && (
+      {access.view.version !== undefined && (
+        <label className="published-site-version">
+          <span className="sr-only">Версия сайта</span>
+          <select
+            value={
+              switching
+                ? (pinnedVersion.current ?? access.view.version)
+                : access.view.version
+            }
+            onChange={(event) => chooseVersion(Number(event.target.value))}
+            disabled={switching || access.view.versions.length < 2}
+          >
+            {access.view.versions.map(({ version }) => (
+              <option key={version} value={version}>
+                Версия {version}
+                {version === access.view.latestVersion ? " · текущая" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {(!ready || switching) && (
         <div className="published-site-status" role="status">
           {delayed ? (
             <>
               <span>Сайт не загрузился.</span>{" "}
               <button onClick={retry}>Повторить</button>
             </>
+          ) : switching ? (
+            "Открываем версию…"
           ) : (
             "Загружаем сайт…"
           )}
@@ -134,6 +206,7 @@ export function SiteViewer({
       )}
       <iframe
         ref={iframe}
+        key={access.view.url}
         src={access.view.url}
         title={access.view.name}
         sandbox="allow-scripts allow-forms allow-popups allow-downloads"

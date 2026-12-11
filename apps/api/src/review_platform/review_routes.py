@@ -343,6 +343,8 @@ def upload(
             mode="json", by_alias=True, exclude_none=True
         )
         metadata = safe_context(db, project_id, metadata, principal)
+        if principal.credential.site_id:
+            metadata["siteVersion"] = principal.credential.site_version
     except (ValueError, TypeError) as error:
         raise HTTPException(422, "Неверный контекст снимка") from error
     raw = file.file.read(MAX_UPLOAD + 1)
@@ -398,7 +400,10 @@ def attachment(
         or row.user_id != principal.user.id
         or (
             principal.credential.kind == "widget"
-            and row.context.get("siteId") != principal.credential.site_id
+            and (
+                row.context.get("siteId") != principal.credential.site_id
+                or row.context.get("siteVersion") != principal.credential.site_version
+            )
         )
         or row.created_at < utcnow() - timedelta(hours=1)
     ):

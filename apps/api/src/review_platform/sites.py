@@ -13,11 +13,18 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, exists, or_, select
+from sqlalchemy import delete, exists, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .models import Comment, Credential, PublishedSite, PublishedSiteFile, SiteArchiveUpload, Thread
+from .models import (
+    Comment,
+    Credential,
+    PublishedSite,
+    PublishedSiteVersion,
+    SiteArchiveUpload,
+    Thread,
+)
 from .time import utcnow
 
 MAX_ARCHIVE = 8 * 1024 * 1024
@@ -215,7 +222,7 @@ def purge_sites(db: Session) -> None:
             .where(
                 PublishedSite.expires_at <= now,
                 or_(
-                    exists().where(PublishedSiteFile.site_id == PublishedSite.id),
+                    exists().where(PublishedSiteVersion.site_id == PublishedSite.id),
                     ~has_site_history(now),
                 ),
             )
@@ -224,10 +231,22 @@ def purge_sites(db: Session) -> None:
         )
     )
     if expired:
-        db.execute(delete(PublishedSiteFile).where(PublishedSiteFile.site_id.in_(expired)))
+        db.execute(delete(PublishedSiteVersion).where(PublishedSiteVersion.site_id.in_(expired)))
         db.execute(
             delete(PublishedSite).where(PublishedSite.id.in_(expired), ~has_site_history(now))
         )
+    expired_versions = (
+        select(PublishedSiteVersion.site_id, PublishedSiteVersion.version)
+        .where(PublishedSiteVersion.published_at <= now - SITE_TTL)
+        .order_by(PublishedSiteVersion.published_at)
+        .limit(MAX_SITES)
+        .with_for_update(skip_locked=True)
+    )
+    db.execute(
+        delete(PublishedSiteVersion).where(
+            tuple_(PublishedSiteVersion.site_id, PublishedSiteVersion.version).in_(expired_versions)
+        )
+    )
     db.execute(
         delete(Credential).where(Credential.site_id.is_not(None), Credential.expires_at <= now)
     )

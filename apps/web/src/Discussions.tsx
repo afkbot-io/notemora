@@ -13,6 +13,7 @@ import {
 } from "./api";
 import type { CommentMark, Project, ProjectMember, Site, Thread } from "./api";
 import { SiteReviews } from "./SiteReviews";
+import { SITE_VERSION_PARAM } from "./site-version";
 import { sourceName, ThreadGroups } from "./ThreadGroups";
 import { Empty, Notice } from "./ui";
 
@@ -45,6 +46,12 @@ function sourceLink(thread: Thread) {
     const path = thread.context.sitePath ?? url.pathname + legacyRoute;
     const target = new URL(path, location.origin);
     if (!path.startsWith("/") || target.origin !== location.origin) return "";
+    if (thread.siteVersion)
+      target.search +=
+        (target.search ? "&" : "?") +
+        SITE_VERSION_PARAM +
+        "=" +
+        thread.siteVersion;
     if (z.uuid().safeParse(thread.id).success)
       target.search +=
         (target.search ? "&" : "?") + "__notemora_thread=" + thread.id;

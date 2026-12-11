@@ -5,7 +5,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException
-from sqlalchemy import delete, exists, or_, select, true
+from sqlalchemy import and_, delete, exists, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -116,6 +116,7 @@ def threads_json(db: Session, threads: list[Thread], principal: Principal, role:
             "id": thread.id,
             "reviewId": thread.review_id,
             "reviewClosed": thread.review_id in closed,
+            "siteVersion": thread.site_version,
             "context": thread.context,
             "anchor": thread.anchor,
             "assignee": (
@@ -137,7 +138,11 @@ def thread_json(db: Session, thread: Thread, principal: Principal, role: str) ->
 def visible_thread(principal: Principal):
     """Встроенный виджет видит только своё окружение внутри проекта."""
     if principal.credential.site_id is not None:
-        return Thread.context["siteId"].as_string() == principal.credential.site_id
+        return and_(
+            Thread.surface == "site",
+            Thread.context["siteId"].as_string() == principal.credential.site_id,
+            Thread.site_version == principal.credential.site_version,
+        )
     if principal.credential.kind == "widget":
         return Thread.surface != "site"
     return true()
@@ -261,6 +266,7 @@ def add_message(
             select(exists().where(Comment.thread_id == thread.id, Comment.expires_at > utcnow()))
         ):
             raise HTTPException(404, "Обсуждение недоступно")
+        site_version = thread.site_version
         if parent_id is not None:
             parent = db.scalar(
                 select(Comment)
@@ -292,9 +298,8 @@ def add_message(
                 )
                 .with_for_update()
             )
-            if site is None:
+            if site is None or site_version is None:
                 raise HTTPException(404, "Сайт недоступен")
-            site_version = site_version or site.version
             review = open_site_review(db, site, site_version)
             context.update(
                 siteName=site.name,
@@ -310,12 +315,14 @@ def add_message(
                 select(Thread)
                 .where(
                     Thread.review_id == review.id,
+                    Thread.site_version == site_version,
                     Thread.page_key == context["pageKey"],
                     Thread.anchor_digest == anchor_digest,
                 )
                 .with_for_update()
             )
-            anchor_digest = digest(f"{review.id}\0{anchor_key}")
+            anchor_scope = review.id if site_version == 1 else f"{review.id}\0{site_version}"
+            anchor_digest = digest(f"{anchor_scope}\0{anchor_key}")
         values = dict(
             id=identifier(),
             project_id=project_id,
@@ -323,6 +330,7 @@ def add_message(
             page_key=context["pageKey"],
             anchor_digest=anchor_digest,
             review_id=review.id if review else None,
+            site_version=site_version,
             context=context,
             anchor=anchor,
         )
@@ -348,10 +356,19 @@ def add_message(
             or row.project_id != project_id
             or row.user_id != principal.user.id
             or row.state != "uploaded"
-            or (site_id is not None and row.context.get("siteId") != site_id)
+            or (
+                site_id is not None
+                and (
+                    row.context.get("siteId") != site_id
+                    or row.context.get("siteVersion") != site_version
+                )
+            )
             or (
                 row.context.get("siteId") is not None
-                and row.context.get("siteId") != thread.context.get("siteId")
+                and (
+                    row.context.get("siteId") != thread.context.get("siteId")
+                    or row.context.get("siteVersion") != thread.site_version
+                )
             )
             or row.created_at < utcnow() - timedelta(hours=1)
         ):

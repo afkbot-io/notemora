@@ -76,6 +76,7 @@ export class ReviewClient {
   async list(
     surface: ReviewContext["surface"],
     signal?: AbortSignal,
+    onFirstPage?: (threads: ReviewThread[]) => void,
   ): Promise<ReviewThread[]> {
     const threads: ReviewThread[] = [];
     const cursors = new Set<string>();
@@ -91,12 +92,22 @@ export class ReviewClient {
         signal,
       );
       threads.push(...page.threads);
+      if (!cursor && page.nextCursor) onFirstPage?.(page.threads);
       cursor = page.nextCursor;
       if (cursor && (cursors.has(cursor) || cursors.size >= 99))
         throw new ReviewError(0, "Слишком большой список обсуждений");
       if (cursor) cursors.add(cursor);
     } while (cursor);
     return threads;
+  }
+  getThread(id: string, signal?: AbortSignal) {
+    return this.request(
+      `/threads/${encodeURIComponent(id)}`,
+      threadSchema,
+      "GET",
+      undefined,
+      signal,
+    );
   }
   create(
     input: MessageInput & { context: ReviewContext; anchor: ReviewAnchor },
