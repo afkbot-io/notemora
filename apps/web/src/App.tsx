@@ -11,12 +11,15 @@ import {
 import type { Me, Project } from "./api";
 import { Notice } from "./ui";
 import { SignIn, AuthorizeWidget } from "./Auth";
-import type { Site } from "./api";
 const Projects = lazy(() =>
   import("./Projects").then((m) => ({ default: m.Projects })),
 );
-const People = lazy(() =>
+const Accounts = lazy(() =>
   import("./People").then((m) => ({ default: m.People })),
+);
+const ProjectPeople = lazy(() => import("./ProjectPeople"));
+const Groups = lazy(() =>
+  import("./ParticipantGroups").then((m) => ({ default: m.ParticipantGroups })),
 );
 const Tokens = lazy(() =>
   import("./Access").then((m) => ({ default: m.Tokens })),
@@ -30,13 +33,22 @@ const SiteViewer = lazy(() =>
   import("./SiteViewer").then((m) => ({ default: m.SiteViewer })),
 );
 type Tab =
-  "threads" | "notifications" | "sites" | "projects" | "people" | "tokens";
+  | "threads"
+  | "notifications"
+  | "sites"
+  | "projects"
+  | "people"
+  | "groups"
+  | "accounts"
+  | "tokens";
 const tabPaths = {
   threads: "/",
   notifications: "/notifications",
   sites: "/sites",
   projects: "/projects",
   people: "/people",
+  groups: "/groups",
+  accounts: "/accounts",
   tokens: "/tokens",
 } satisfies Record<Tab, string>;
 const labels: Record<Tab, string> = {
@@ -45,6 +57,8 @@ const labels: Record<Tab, string> = {
   sites: "Сайты",
   projects: "Проекты",
   people: "Участники",
+  groups: "Группы",
+  accounts: "Аккаунты",
   tokens: "Доступ агенту",
 };
 const tabs: Tab[] = [
@@ -53,42 +67,83 @@ const tabs: Tab[] = [
   "sites",
   "projects",
   "people",
+  "groups",
+  "accounts",
   "tokens",
 ];
 
-function currentTab() {
-  const path = location.pathname.replace(/\/$/, "") || "/";
+function currentTab(pathname = location.pathname) {
+  const path = pathname.replace(/\/$/, "") || "/";
   return tabs.find((tab) => tabPaths[tab] === path);
+}
+
+function savedProject(userId: string) {
+  try {
+    return localStorage.getItem("notemora.project." + userId);
+  } catch {
+    return null;
+  }
+}
+
+function tabLink(
+  tab: Tab,
+  projectId: string,
+  filters: Record<string, string> = {},
+) {
+  const query = new URLSearchParams(filters);
+  if (projectId) query.set("project", projectId);
+  return tabPaths[tab] + (query.size ? "?" + query : "");
 }
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [selectedTab, setSelectedTab] = useState<Tab>(
-    () => currentTab() ?? "threads",
+  const [navigation, setNavigation] = useState(() => location.href);
+  const route = new URL(navigation);
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const requestedProject = route.searchParams.get("project");
+  const preferred = me ? savedProject(me.user.id) : null;
+  const project =
+    projects?.find((item) => item.id === requestedProject) ??
+    projects?.find((item) => item.id === preferred) ??
+    projects?.[0];
+  const projectId = project?.id ?? "";
+  const canEditGroups = Boolean(
+    me?.user.owner || projects?.some(({ role }) => role === "owner"),
   );
+  const hasProjectPeople = Boolean(project && project.role !== "guest");
+  const requestedTab = currentTab(route.pathname) ?? "threads";
   const tab =
-    selectedTab === "people" && !me?.user.owner ? "threads" : selectedTab;
-  const [siteProject, setSiteProject] = useState("");
-  const [discussionSite, setDiscussionSite] = useState<Site>();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const loadProjects = useCallback(async () => {
-    setProjects(await request("/projects", z.array(projectSchema)));
+    requestedTab === "accounts" && !me?.user.owner ? "threads" : requestedTab;
+  const loadProjects = useCallback(async (signal?: AbortSignal) => {
+    const rows = await request("/projects", z.array(projectSchema), { signal });
+    if (!signal?.aborted) setProjects(rows);
   }, []);
-  function openTab(tab: Tab) {
-    if (location.pathname !== tabPaths[tab])
-      history.pushState(null, "", tabPaths[tab]);
-    setSelectedTab(tab);
+  const userId = me?.user.id;
+  useEffect(() => {
+    if (!userId || !projectId) return;
+    try {
+      localStorage.setItem("notemora.project." + userId, projectId);
+    } catch {
+      // Переключение работает и при запрещённом локальном хранилище.
+    }
+  }, [userId, projectId]);
+  function openTab(
+    next: Tab,
+    id = projectId,
+    filters?: Record<string, string>,
+  ) {
+    const path = tabLink(next, id, filters);
+    if (location.pathname + location.search !== path)
+      history.pushState(null, "", path);
+    setNavigation(location.href);
     setError("");
   }
   useEffect(() => {
     function restoreTab() {
-      const tab = currentTab();
-      if (tab) {
-        setSelectedTab(tab);
-        setError("");
-      }
+      setNavigation(location.href);
+      setError("");
     }
     addEventListener("popstate", restoreTab);
     return () => removeEventListener("popstate", restoreTab);
@@ -113,8 +168,12 @@ export function App() {
     return () => controller.abort();
   }, []);
   useEffect(() => {
-    if (me && currentTab())
-      void loadProjects().catch((error) => setError(message(error)));
+    if (!me || !currentTab()) return;
+    const controller = new AbortController();
+    void loadProjects(controller.signal).catch((failure) => {
+      if (!controller.signal.aborted) setError(message(failure));
+    });
+    return () => controller.abort();
   }, [me, loadProjects]);
   useEffect(() => {
     document.title =
@@ -162,20 +221,19 @@ export function App() {
   async function logout() {
     try {
       await request("/auth/logout", z.undefined(), { method: "POST" });
-      setMe(null);
-      setProjects([]);
-      setDiscussionSite(undefined);
-      setSiteProject("");
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        setMe(null);
-        setProjects([]);
-        setDiscussionSite(undefined);
-        setSiteProject("");
-        setCsrf("");
-      } else setError(message(error));
+    } catch (failure) {
+      if (!(failure instanceof ApiError && failure.status === 401)) {
+        setError(message(failure));
+        return;
+      }
     }
+    setMe(null);
+    setProjects(null);
+    setCsrf("");
   }
+  const scope =
+    requestedProject && requestedProject !== projectId ? "" : route.search;
+  const noProject = <p className="workspace-empty">Нет доступных проектов.</p>;
   return (
     <div className="app-layout">
       <a className="skip-link" href="#main-content">
@@ -185,13 +243,33 @@ export function App() {
         <a className="brand" href="/" translate="no">
           <span className="brand-mark">n</span>Notemora
         </a>
+        {projects && projects.length > 0 && (
+          <label className="workspace-project">
+            Проект
+            <select
+              value={projectId}
+              onChange={(event) => openTab(tab, event.target.value)}
+            >
+              {projects.map((item) => (
+                <option value={item.id} key={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <nav aria-label="Разделы">
           {tabs
-            .filter((key) => key !== "people" || me.user.owner)
+            .filter(
+              (key) =>
+                (key !== "people" || hasProjectPeople) &&
+                (key !== "groups" || canEditGroups) &&
+                (key !== "accounts" || me.user.owner),
+            )
             .map((key) => (
               <a
                 key={key}
-                href={tabPaths[key]}
+                href={tabLink(key, projectId)}
                 aria-current={tab === key ? "page" : undefined}
                 className={tab === key ? "nav-item active" : "nav-item"}
                 onClick={(event) => {
@@ -225,42 +303,105 @@ export function App() {
           </div>
         </header>
         {error && <Notice>{error}</Notice>}
+        {error && !projects && (
+          <button
+            onClick={() => {
+              setError("");
+              void loadProjects().catch((failure) =>
+                setError(message(failure)),
+              );
+            }}
+          >
+            Повторить загрузку
+          </button>
+        )}
         <Suspense fallback={<p role="status">Загружаем раздел…</p>}>
-          {tab === "threads" && (
-            <Discussions
-              projects={projects}
-              initialSite={discussionSite}
-              openProjects={() => openTab("projects")}
-            />
+          {!projects ? (
+            !error && <p role="status">Загружаем проекты…</p>
+          ) : (
+            <>
+              {tab === "threads" &&
+                (project ? (
+                  <Discussions
+                    key={projectId + scope}
+                    project={project}
+                    filters={scope}
+                  />
+                ) : (
+                  noProject
+                ))}
+              {tab === "notifications" &&
+                (project ? (
+                  <Notifications key={project.id} projectId={project.id} />
+                ) : (
+                  noProject
+                ))}
+              {tab === "sites" &&
+                (project ? (
+                  <Sites
+                    key={project.id}
+                    project={project}
+                    user={me.user}
+                    discuss={(site) =>
+                      openTab("threads", site.projectId, {
+                        source: "site",
+                        site: site.id,
+                      })
+                    }
+                  />
+                ) : (
+                  noProject
+                ))}
+              {tab === "projects" && (
+                <Projects
+                  key={projectId}
+                  project={project}
+                  owner={me.user.owner}
+                  reload={loadProjects}
+                  selectProject={(id) => openTab("projects", id)}
+                  openSites={() => openTab("sites")}
+                  openPeople={() => openTab("people")}
+                  openGroups={() => openTab("groups")}
+                />
+              )}
+              {tab === "people" &&
+                (project && hasProjectPeople ? (
+                  <ProjectPeople
+                    key={project.id}
+                    project={project}
+                    currentUser={me.user}
+                    inviteLink={
+                      me.user.owner
+                        ? tabLink("accounts", project.id, { invite: "1" })
+                        : undefined
+                    }
+                  />
+                ) : project ? (
+                  <p className="workspace-empty">
+                    Список доступен команде проекта.
+                  </p>
+                ) : (
+                  noProject
+                ))}
+              {tab === "groups" &&
+                (canEditGroups ? (
+                  <Groups />
+                ) : (
+                  <p className="workspace-empty">
+                    Нужны права администратора проекта.
+                  </p>
+                ))}
+              {tab === "accounts" && me.user.owner && (
+                <Accounts
+                  key={route.searchParams.get("invite") ?? ""}
+                  project={project}
+                  inviteOnOpen={route.searchParams.get("invite") === "1"}
+                  currentUserId={me.user.id}
+                />
+              )}
+              {tab === "tokens" && <Tokens projects={projects} />}
+            </>
           )}
-          {tab === "notifications" && <Notifications />}
-          {tab === "sites" && (
-            <Sites
-              projects={projects}
-              user={me.user}
-              initialProject={siteProject}
-              discuss={(site) => {
-                setDiscussionSite(site);
-                openTab("threads");
-              }}
-            />
-          )}
-          {tab === "projects" && (
-            <Projects
-              projects={projects}
-              userId={me.user.id}
-              owner={me.user.owner}
-              reload={loadProjects}
-              openSites={(projectId) => {
-                setSiteProject(projectId);
-                openTab("sites");
-              }}
-            />
-          )}
-          {tab === "people" && me.user.owner && (
-            <People projects={projects} currentUserId={me.user.id} />
-          )}
-          {tab === "tokens" && <Tokens projects={projects} />}
         </Suspense>
       </main>
     </div>

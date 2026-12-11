@@ -39,6 +39,17 @@ export const projectSchema = z.object({
   role: projectRoleSchema,
   origins: z.array(z.string()),
 });
+const groupSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: z.enum(["guest", "member"]).nullable(),
+  editable: z.boolean(),
+  memberCount: z.number(),
+  projectCount: z.number(),
+});
+export const groupsSchema = z.array(groupSchema);
+export type ParticipantGroup = z.infer<typeof groupSchema>;
+
 export const tokenSchema = z.object({
   id: z.string(),
   name: z.string(),

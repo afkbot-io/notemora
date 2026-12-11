@@ -1,476 +1,323 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useState } from "react";
+import type { FormEvent } from "react";
 import { z } from "zod";
-import { message as errorText, request } from "./api";
-import { Notice } from "./ui";
-const roles = [
-  ["guest", "Гость"],
-  ["member", "Член команды"],
-] as const;
-type Role = (typeof roles)[number][0];
-const defaultRole = roles[0][0];
-type Method = "POST" | "PATCH" | "PUT" | "DELETE";
-type Group = {
-  id: string;
-  name: string;
-  role: Role | null;
-  editable: boolean;
-  memberCount: number;
-  projectCount: number;
-};
-type Participant = { id: string; name: string; account: string; role: Role };
-const roleSchema = z.enum(["guest", "member"]);
-const groupSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  role: roleSchema.nullable(),
-  editable: z.boolean(),
-  memberCount: z.number(),
-  projectCount: z.number(),
-});
-const memberSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  email: z.string(),
-  role: roleSchema,
-});
-const groupApi = {
-  list: (path: string, signal: AbortSignal) =>
-    request<Group[]>(path, z.array(groupSchema), { signal }),
-  members: async (path: string, signal: AbortSignal): Promise<Participant[]> =>
-    (await request(path, z.array(memberSchema), { signal })).map(
-      ({ email, ...member }) => ({ ...member, account: email }),
-    ),
-  create: (path: string, body: object) =>
-    request(path, z.object({ id: z.string() }), { method: "POST", body }),
-  change: (method: Exclude<Method, "POST">, path: string, body?: object) =>
-    request(path, z.union([z.object({ ok: z.boolean() }), z.undefined()]), {
-      method,
-      body,
-    }),
-};
+import { groupsSchema, message, projectRoleLabels, request } from "./api";
+import { RoleSelect } from "./roles";
+import { Empty, Modal, Notice } from "./ui";
+import { useCollection } from "./useCollection";
 
-export function ParticipantGroups({
-  projectId,
-  onAccessChange,
-}: {
-  projectId: string;
+const rosterSchema = z.array(
+  z.object({
+    id: z.string(),
+    name: z.string(),
+    email: z.string(),
+    role: z.enum(["guest", "member"]),
+  }),
+);
+type Member = z.infer<typeof rosterSchema>[number];
+type Task =
+  | { kind: "create" | "rename" | "add-member" }
+  | { kind: "remove-group" }
+  | { kind: "edit-member" | "remove-member"; member: Member };
+const titles = {
+  create: "Новая группа",
+  rename: "Переименовать группу",
+  "remove-group": "Удалить группу",
+  "add-member": "Добавить участника в группу",
+  "edit-member": "Сменить роль в группе",
+  "remove-member": "Убрать из группы",
+};
+const groupBase = "/groups";
 
-  onAccessChange: () => void;
-}) {
-  type Confirmation = {
-    text: string;
-    label: string;
-    path: string;
-    success: string;
-  };
-  const id = useId();
-  const base = `/projects/${projectId}/groups`;
-  const api = groupApi;
-  const [groups, setGroups] = useState<Group[]>();
-  const [roster, setRoster] = useState<{
-    groupId: string;
-    members: Participant[];
-  }>();
-  const [selected, setSelected] = useState("");
-  const [revision, setRevision] = useState(0);
-  const [loadError, setLoadError] = useState("");
-  const [rosterError, setRosterError] = useState("");
-  const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
-  const [confirm, setConfirm] = useState<Confirmation>();
+export function ParticipantGroups() {
+  const groups = useCollection(groupBase, groupsSchema);
+  const [picked, setPicked] = useState("");
+  const [query, setQuery] = useState("");
+  const [task, setTask] = useState<Task>();
   const [busy, setBusy] = useState(false);
-  const confirmField = useRef<HTMLDivElement>(null);
-  useEffect(() => confirmField.current?.focus(), [confirm]);
-  const group = groups?.find((item) => item.id === selected);
-  const groupId = group?.id;
-  const editable = group?.editable ?? false;
-  const members = roster?.groupId === groupId ? roster?.members : undefined;
-  const groupPath = `${base}/${groupId}`;
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const group =
+    groups.data?.find(({ id }) => id === picked) ?? groups.data?.[0];
+  const base = group && `${groupBase}/${group.id}`;
+  const roster = useCollection(base ? base + "/members" : null, rosterSchema);
+  const visible = groups.data?.filter((item) =>
+    item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoadError("");
-    void api
-      .list(base, controller.signal)
-      .then((rows) => {
-        if (controller.signal.aborted) return;
-        setGroups(rows);
-        setSelected((previous) =>
-          rows.some((row) => row.id === previous)
-            ? previous
-            : (rows.find((item) => item.role)?.id ?? rows[0]?.id ?? ""),
-        );
-      })
-      .catch((failure) => {
-        if (!controller.signal.aborted) setLoadError(errorText(failure));
-      });
-    return () => controller.abort();
-  }, [api, base, revision]);
-
-  useEffect(() => {
-    if (!groupId || !editable) return;
-    const controller = new AbortController();
-    setRosterError("");
-    void api
-      .members(`${groupPath}/members`, controller.signal)
-      .then((rows) => {
-        if (!controller.signal.aborted) setRoster({ groupId, members: rows });
-      })
-      .catch((failure) => {
-        if (!controller.signal.aborted) setRosterError(errorText(failure));
-      });
-    return () => controller.abort();
-  }, [api, editable, groupId, groupPath, revision]);
-
-  async function change(
-    method: Method,
-    path: string,
-    success: string,
-    body?: object,
-    form?: HTMLFormElement,
-  ) {
+  function open(next: Task) {
+    setTask(next);
+    setError("");
+    setFeedback("");
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !task || (!base && task.kind !== "create")) return;
+    const data = new FormData(event.currentTarget);
     setBusy(true);
     setError("");
-    setStatus("");
     try {
-      if (method === "POST") {
-        const created = await api.create(path, body ?? {});
-        setSelected(created.id);
+      if (task.kind === "create") {
+        const created = await request(groupBase, z.object({ id: z.string() }), {
+          method: "POST",
+          body: { name: data.get("name") },
+        });
+        setPicked(created.id);
+        setQuery("");
+      } else if (task.kind === "rename") {
+        await request(base ?? groupBase, z.object({ ok: z.boolean() }), {
+          method: "PATCH",
+          body: { name: data.get("name") },
+        });
+      } else if (
+        task.kind === "remove-group" ||
+        task.kind === "remove-member"
+      ) {
+        await request(
+          task.kind === "remove-group"
+            ? base + "/definition"
+            : base + "/members/" + task.member.id,
+          z.undefined(),
+          { method: "DELETE" },
+        );
+        if (task.kind === "remove-group") setPicked("");
       } else {
-        await api.change(method, path, body);
+        const email =
+          task.kind === "edit-member" ? task.member.email : data.get("email");
+        await request(base + "/members", z.object({ ok: z.boolean() }), {
+          method: "PUT",
+          body: { email, role: data.get("role") },
+        });
       }
-      form?.reset();
-      setConfirm(undefined);
-      setRevision((value) => value + 1);
-      setStatus(success);
-      if (method !== "POST" && method !== "PATCH") onAccessChange();
+      groups.reload();
+      if (
+        task.kind === "add-member" ||
+        task.kind === "remove-member" ||
+        task.kind === "edit-member"
+      )
+        roster.reload();
+      setTask(undefined);
+      setFeedback(
+        task.kind === "remove-group"
+          ? "Группа удалена."
+          : "Изменения сохранены.",
+      );
     } catch (failure) {
-      setError(errorText(failure));
+      setError(message(failure));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section className="participant-groups" aria-labelledby={id + "-title"}>
-      <h3 id={id + "-title"}>{"Группы участников"}</h3>
-      {loadError && <Notice>{loadError}</Notice>}
-      {loadError && (
-        <button type="button" onClick={() => setRevision((value) => value + 1)}>
-          {"Повторить загрузку"}
+    <>
+      <div className="workspace-actions">
+        <button className="primary" onClick={() => open({ kind: "create" })}>
+          Создать группу
         </button>
+      </div>
+      {groups.error && (
+        <>
+          <Notice>{groups.error}</Notice>
+          <button onClick={groups.reload}>Повторить</button>
+        </>
       )}
-      {!groups && !loadError && <p role="status">{"Загрузка групп…"}</p>}
-      <fieldset className="group-fields" disabled={busy}>
-        {groups &&
-          (groups.length ? (
+      {!groups.data && !groups.error && <p role="status">Загружаем группы…</p>}
+      {feedback && (
+        <p className="workspace-feedback" role="status">
+          {feedback}
+        </p>
+      )}
+      {groups.data?.length === 0 && (
+        <Empty title="Групп пока нет">
+          <p>
+            Создайте группу, добавьте людей и подключите её в настройках
+            проекта.
+          </p>
+        </Empty>
+      )}
+      {groups.data && groups.data.length > 0 && (
+        <div className="groups-directory">
+          <section className="workspace-card">
             <label>
-              {"Группа"}
-              <select
-                value={selected}
-                onChange={(event) => {
-                  setRosterError("");
-                  setError("");
-                  setStatus("");
-                  setConfirm(undefined);
-                  setSelected(event.target.value);
-                }}
-              >
-                <option value="" disabled>
-                  {"Выберите группу"}
-                </option>
-                {groups.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.role ? item.name + " · подключена" : item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <p className="muted">{"Нет групп"}</p>
-          ))}
-        {groups && (
-          <details open={groups.length === 0 || undefined}>
-            <summary>{"Новая группа"}</summary>
-            <form
-              className="group-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const form = event.currentTarget;
-                const name = new FormData(form).get("name");
-                void change("POST", base, "Группа создана", { name }, form);
-              }}
-            >
-              <label>
-                {"Название группы"}
-                <input name="name" required maxLength={120} />
-              </label>
-              <button className="primary" type="submit">
-                {"Создать группу"}
-              </button>
-            </form>
-          </details>
-        )}
-        {group && (
-          <div className="group-stack" key={group.id}>
-            <p className="muted">
-              {"Участников " +
-                group.memberCount +
-                " · проектов " +
-                group.projectCount +
-                ""}
-            </p>
-            <form
-              key={group.id + group.role}
-              className="group-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const role = new FormData(event.currentTarget).get("role");
-                void change(
-                  "PUT",
-                  groupPath,
-                  group.role ? "Доступ обновлён" : "Группа подключена",
-                  { role },
-                );
-              }}
-            >
-              <RoleField
-                label={"Максимальная роль в проекте"}
-                role={group.role ?? defaultRole}
-                aria-describedby={id + "-cap"}
+              Поиск групп
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
               />
-              <p className="muted" id={id + "-cap"}>
-                {
-                  "Роль в проекте ограничена ролью участника в группе и выбранным максимумом."
-                }
-              </p>
-              <div className="inline-actions">
-                <button className="primary" type="submit">
-                  {group.role ? "Сохранить доступ" : "Подключить к проекту"}
-                </button>
-                {group.role && (
+            </label>
+            <ul className="group-index" aria-label="Группы">
+              {visible?.map((row) => (
+                <li key={row.id}>
                   <button
-                    type="button"
-                    onClick={() =>
-                      setConfirm({
-                        text: "Доступ через группу в этом проекте будет отозван.",
-                        label: "Отключить от проекта",
-                        path: groupPath,
-                        success: "Группа отключена",
-                      })
-                    }
-                  >
-                    {"Отключить от проекта"}
-                  </button>
-                )}
-              </div>
-            </form>
-            {editable ? (
-              <div className="group-stack">
-                <h3>{"Состав группы"}</h3>
-                {rosterError && <Notice>{rosterError}</Notice>}
-                {rosterError && (
-                  <button
-                    type="button"
-                    onClick={() => setRevision((value) => value + 1)}
-                  >
-                    {"Повторить загрузку"}
-                  </button>
-                )}
-                {!members && !rosterError && (
-                  <p role="status">{"Загрузка участников…"}</p>
-                )}
-                {members?.length === 0 && (
-                  <p className="muted">{"Нет участников в группе"}</p>
-                )}
-                {members?.map((member) => (
-                  <div key={member.id} className="group-member">
-                    <div className="break-all">
-                      <strong>{member.name}</strong>
-                      <p className="muted">{member.account}</p>
-                    </div>
-                    <form
-                      className="group-form"
-                      key={member.role}
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        const role = new FormData(event.currentTarget).get(
-                          "role",
-                        );
-                        if (role !== member.role)
-                          void change(
-                            "PUT",
-                            groupPath + "/members",
-                            "Роль обновлена",
-                            { email: member.account, role },
-                          );
-                      }}
-                    >
-                      <RoleField
-                        label={"Роль участника " + member.name + ""}
-                        role={member.role}
-                      />
-                      <div className="inline-actions">
-                        <button type="submit">{"Сохранить роль"}</button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirm({
-                              text:
-                                "Убрать " +
-                                member.name +
-                                " из группы во всех подключённых проектах?",
-                              label: "Убрать из группы",
-                              path: groupPath + "/members/" + member.id,
-                              success: "Участник удалён из группы",
-                            })
-                          }
-                        >
-                          {"Убрать из группы"}
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                ))}
-                <form
-                  className="group-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = event.currentTarget;
-                    const values = new FormData(form);
-                    void change(
-                      "PUT",
-                      groupPath + "/members",
-                      "Участник добавлен в группу",
-                      {
-                        email: values.get("account"),
-                        role: values.get("role"),
-                      },
-                      form,
-                    );
-                  }}
-                >
-                  <p className="muted">
-                    {"Добавляйте тех, у кого уже есть аккаунт в сервисе."}
-                  </p>
-                  <label>
-                    {"Email участника"}
-                    <input
-                      name="account"
-                      type="email"
-                      required
-                      maxLength={254}
-                    />
-                  </label>
-                  <RoleField label={"Роль в группе"} role={defaultRole} />
-                  <button className="primary" type="submit">
-                    {"Добавить в группу"}
-                  </button>
-                </form>
-                <details>
-                  <summary>{"Управление группой"}</summary>
-                  <form
-                    key={group.name}
-                    className="group-form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      const name = new FormData(event.currentTarget).get(
-                        "name",
-                      );
-                      void change("PATCH", groupPath, "Группа переименована", {
-                        name,
-                      });
+                    aria-pressed={group?.id === row.id}
+                    onClick={() => {
+                      setPicked(row.id);
+                      setFeedback("");
                     }}
                   >
-                    <label>
-                      {"Название группы"}
-                      <input
-                        name="name"
-                        defaultValue={group.name}
-                        required
-                        maxLength={120}
-                      />
-                    </label>
-                    <div className="inline-actions">
-                      <button type="submit">{"Переименовать"}</button>
-                      <button
-                        className="danger"
-                        type="button"
-                        onClick={() =>
-                          setConfirm({
-                            text: "Удаление группы отзовёт доступ через неё во всех подключённых проектах.",
-                            label: "Удалить группу",
-                            path: groupPath + "/definition",
-                            success: "Группа удалена",
-                          })
-                        }
-                      >
-                        {"Удалить группу"}
-                      </button>
-                    </div>
-                  </form>
-                </details>
-              </div>
-            ) : (
-              <p className="muted">{"Составом управляет владелец группы."}</p>
+                    <strong>{row.name}</strong>
+                    <span className="muted small">
+                      Участники {row.memberCount}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {visible?.length === 0 && (
+              <p className="muted">Группы не найдены.</p>
             )}
-          </div>
-        )}
-        {confirm && (
-          <div
-            className="group-confirm"
-            ref={confirmField}
-            tabIndex={-1}
-            aria-labelledby={id + "-confirm"}
-            role="group"
-          >
-            <p id={id + "-confirm"}>{confirm.text}</p>
-            <div className="inline-actions">
+          </section>
+          {group && (
+            <section className="workspace-card" aria-label="Состав группы">
+              <div className="workspace-card-heading">
+                <div>
+                  <h2>{group.name}</h2>
+                  <p className="muted small">
+                    Подключено проектов {group.projectCount}
+                  </p>
+                </div>
+                <div className="inline-actions">
+                  <button onClick={() => open({ kind: "rename" })}>
+                    Переименовать
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={() => open({ kind: "add-member" })}
+                  >
+                    Добавить участника
+                  </button>
+                </div>
+              </div>
+              {roster.error && (
+                <>
+                  <Notice>{roster.error}</Notice>
+                  <button onClick={roster.reload}>Повторить</button>
+                </>
+              )}
+              {!roster.data && !roster.error && (
+                <p role="status">Загружаем участников…</p>
+              )}
+              {roster.data?.length === 0 && (
+                <p className="muted">В группе пока нет участников.</p>
+              )}
+              {roster.data && roster.data.length > 0 && (
+                <ul className="workspace-list workspace-list-compact">
+                  {roster.data.map((member) => (
+                    <li className="workspace-list-row" key={member.id}>
+                      <div className="workspace-identity">
+                        <strong>{member.name}</strong>
+                        <span className="muted small">{member.email}</span>
+                      </div>
+                      <div className="workspace-member-role">
+                        <span className="badge">
+                          {projectRoleLabels[member.role]}
+                        </span>
+                      </div>
+                      <div className="inline-actions">
+                        <button
+                          onClick={() => open({ kind: "edit-member", member })}
+                        >
+                          Сменить роль
+                        </button>
+                        <button
+                          onClick={() =>
+                            open({ kind: "remove-member", member })
+                          }
+                        >
+                          Убрать
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <button
                 className="danger"
-                type="button"
-                onClick={() =>
-                  void change("DELETE", confirm.path, confirm.success)
-                }
+                onClick={() => open({ kind: "remove-group" })}
               >
-                {confirm.label}
+                Удалить группу
               </button>
-              <button type="button" onClick={() => setConfirm(undefined)}>
-                {"Отмена"}
-              </button>
-            </div>
-          </div>
-        )}
-        {error && <Notice>{error}</Notice>}
-        {status && (
-          <p className="muted" role="status">
-            {status}
-          </p>
-        )}
-      </fieldset>
-    </section>
-  );
-}
-
-function RoleField({
-  label,
-  role,
-  ...props
-}: {
-  label: string;
-  role: Role;
-  "aria-describedby"?: string;
-}) {
-  return (
-    <label>
-      {label}
-      <select name="role" defaultValue={role} {...props}>
-        {roles.map(([value, name]) => (
-          <option value={value} key={value}>
-            {name}
-          </option>
-        ))}
-      </select>
-    </label>
+            </section>
+          )}
+        </div>
+      )}
+      {task && (
+        <Modal
+          title={titles[task.kind]}
+          close={() => {
+            if (!busy) {
+              setTask(undefined);
+              setError("");
+            }
+          }}
+        >
+          <form onSubmit={submit}>
+            {(task.kind === "create" || task.kind === "rename") && (
+              <label>
+                Название группы
+                <input
+                  name="name"
+                  required
+                  maxLength={120}
+                  autoFocus
+                  defaultValue={task.kind === "rename" ? group?.name : ""}
+                />
+              </label>
+            )}
+            {task.kind === "add-member" && (
+              <label>
+                Email участника
+                <input
+                  type="email"
+                  name="email"
+                  required
+                  maxLength={254}
+                  autoFocus
+                />
+              </label>
+            )}
+            {(task.kind === "add-member" || task.kind === "edit-member") && (
+              <RoleSelect
+                group
+                label="Роль в группе"
+                role={task.kind === "edit-member" ? task.member.role : "guest"}
+              />
+            )}
+            {task.kind === "remove-member" && (
+              <p>
+                {task.member.name} потеряет доступ через эту группу ко всем
+                подключённым проектам.
+              </p>
+            )}
+            {task.kind === "remove-group" && (
+              <p>
+                Доступ через группу «{group?.name}» будет отозван во всех
+                подключённых проектах.
+              </p>
+            )}
+            {error && <Notice>{error}</Notice>}
+            <button
+              className={
+                (task.kind === "remove-group" || task.kind === "remove-member"
+                  ? "danger"
+                  : "primary") + " full"
+              }
+              disabled={busy}
+            >
+              {task.kind === "create"
+                ? "Создать группу"
+                : task.kind === "add-member"
+                  ? "Добавить в группу"
+                  : task.kind === "remove-group" ||
+                      task.kind === "remove-member"
+                    ? titles[task.kind]
+                    : "Сохранить"}
+            </button>
+          </form>
+        </Modal>
+      )}
+    </>
   );
 }

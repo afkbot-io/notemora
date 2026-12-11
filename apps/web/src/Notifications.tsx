@@ -10,21 +10,26 @@ const schema = z.array(
     createdAt: z.string(),
     readAt: z.string().nullable(),
     projectId: z.string(),
-    projectName: z.string(),
     threadId: z.string(),
     reviewId: z.string().nullable(),
     title: z.string(),
   }),
 );
 
-export default function Notifications() {
+export default function Notifications({ projectId }: { projectId: string }) {
   const [items, setItems] = useState<z.infer<typeof schema>>();
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
+    let loading = false;
     const load = () => {
-      if (document.hidden) return;
-      void request("/notifications", schema, { signal: controller.signal })
+      if (document.hidden || loading) return;
+      loading = true;
+      void request(
+        "/notifications?projectId=" + encodeURIComponent(projectId),
+        schema,
+        { signal: controller.signal },
+      )
         .then((result) => {
           if (!controller.signal.aborted) {
             setItems(result);
@@ -33,6 +38,9 @@ export default function Notifications() {
         })
         .catch((error) => {
           if (!controller.signal.aborted) setError(message(error));
+        })
+        .finally(() => {
+          loading = false;
         });
     };
     load();
@@ -41,7 +49,7 @@ export default function Notifications() {
       controller.abort();
       window.removeEventListener("focus", load);
     };
-  }, []);
+  }, [projectId]);
 
   async function mark(id: string) {
     try {
@@ -72,7 +80,6 @@ export default function Notifications() {
         return (
           <article className="panel" key={item.id}>
             <p className="muted small">
-              {item.projectName} ·{" "}
               {item.kind === "assigned" ? "Назначено вам" : "Новый комментарий"}{" "}
               · {date(item.createdAt)}
             </p>

@@ -1,8 +1,9 @@
 """Уведомления кабинета с проверкой текущего доступа к проекту."""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import exists, or_, select, update
 from sqlalchemy.orm import Session
 
@@ -42,9 +43,13 @@ def visible_notifications(principal: Principal):
 
 @router.get("")
 def notifications(
+    project_id: Annotated[UUID | None, Query(alias="projectId")] = None,
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
+    query = visible_notifications(principal)
+    if project_id is not None:
+        query = query.where(Thread.project_id == str(project_id))
     return [
         {
             "id": notification.id,
@@ -58,9 +63,9 @@ def notifications(
             "title": thread.anchor.get("label") or thread.context["pageTitle"],
         }
         for notification, thread, name in db.execute(
-            visible_notifications(principal)
-            .order_by(ReviewNotification.created_at.desc(), ReviewNotification.id.desc())
-            .limit(50)
+            query.order_by(
+                ReviewNotification.created_at.desc(), ReviewNotification.id.desc()
+            ).limit(50)
         )
     ]
 

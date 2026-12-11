@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -15,7 +15,13 @@ from .group_access import effective_memberships
 from .models import GroupMember, ParticipantGroup, Project, ProjectGroup, Thread, User
 from .project_routes import lock_project_access
 
-router = APIRouter(prefix="/api/projects/{project_id}/groups")
+router = APIRouter(prefix="/api")
+project_path = "/projects/{project_id}/groups"
+project_path_parameters = {
+    "parameters": [
+        {"name": "project_id", "in": "path", "required": True, "schema": {"type": "string"}}
+    ]
+}
 GroupRole = Literal["guest", "member"]
 
 
@@ -37,20 +43,37 @@ def can_edit(group: ParticipantGroup, principal: Principal) -> bool:
     return principal.user.owner or group.owner_id == principal.user.id
 
 
+def require_group_manager(db: Session, principal: Principal, project_id: str | None) -> None:
+    if project_id is not None:
+        if project_role(db, principal, project_id) == "owner":
+            return
+    elif principal.user.owner:
+        return
+    else:
+        access = effective_memberships.c
+        if db.scalar(
+            select(access.project_id)
+            .where(access.user_id == principal.user.id, access.role == "owner")
+            .limit(1)
+        ):
+            return
+    raise HTTPException(403, "Нужны права администратора проекта")
+
+
 def group_for_project(
     db: Session,
     principal: Principal,
-    project_id: str,
+    project_id: str | None,
     group_id: UUID,
     *,
     edit: bool = False,
     all_projects: bool = False,
 ) -> ParticipantGroup:
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права администратора проекта")
+    require_group_manager(db, principal, project_id)
     group = db.get(ParticipantGroup, str(group_id), with_for_update=True, populate_existing=True)
     if not group or not (
-        can_edit(group, principal) or (not edit and db.get(ProjectGroup, (project_id, group.id)))
+        can_edit(group, principal)
+        or (not edit and project_id and db.get(ProjectGroup, (project_id, group.id)))
     ):
         raise HTTPException(404, "Группа недоступна")
     if all_projects:
@@ -61,11 +84,14 @@ def group_for_project(
             .order_by(Project.id)
             .with_for_update(of=Project)
         ).all()
-    lock_project_access(db, principal, project_id)
+    if project_id is not None:
+        lock_project_access(db, principal, project_id)
+    elif not principal.user.owner:
+        require_group_manager(db, principal, None)
     return group
 
 
-def group_rows(db: Session, principal: Principal, project_id: str) -> list[dict]:
+def group_rows(db: Session, principal: Principal, project_id: str | None) -> list[dict]:
     members = (
         select(GroupMember.group_id, func.count().label("total"))
         .group_by(GroupMember.group_id)
@@ -134,22 +160,31 @@ def clear_unavailable_assignees(
     db.execute(stmt.values(assignee_id=None))
 
 
-@router.get("")
+@router.get(project_path, openapi_extra=project_path_parameters)
+@router.get("/groups")
 def list_groups(
-    project_id: str, principal: Principal = Depends(cabinet), db: Session = Depends(db_session)
+    request: Request, principal: Principal = Depends(cabinet), db: Session = Depends(db_session)
 ):
-    lock_project_access(db, principal, project_id)
+    project_id = request.path_params.get("project_id")
+    require_group_manager(db, principal, project_id)
     return group_rows(db, principal, project_id)
 
 
-@router.post("", status_code=201)
+@router.post(project_path, status_code=201, openapi_extra=project_path_parameters)
+@router.post("/groups", status_code=201)
 def create_group(
-    project_id: str,
+    request: Request,
     body: GroupName,
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    lock_project_access(db, principal, project_id)
+    project_id = request.path_params.get("project_id")
+    if project_id is not None:
+        lock_project_access(db, principal, project_id)
+    else:
+        require_group_manager(db, principal, None)
+    if any(ord(char) < 32 or ord(char) == 127 for char in body.name):
+        raise HTTPException(422, "Название содержит управляющие символы")
     group = ParticipantGroup(
         name=body.name, normalized_name=body.name.casefold(), owner_id=principal.user.id
     )
@@ -164,15 +199,19 @@ def create_group(
     return result
 
 
-@router.patch("/{group_id}")
+@router.patch(project_path + "/{group_id}", openapi_extra=project_path_parameters)
+@router.patch("/groups/{group_id}")
 def rename_group(
-    project_id: str,
+    request: Request,
     group_id: UUID,
     body: GroupName,
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
+    project_id = request.path_params.get("project_id")
     group = group_for_project(db, principal, project_id, group_id, edit=True)
+    if any(ord(char) < 32 or ord(char) == 127 for char in body.name):
+        raise HTTPException(422, "Название содержит управляющие символы")
     group.name, group.normalized_name = body.name, body.name.casefold()
     try:
         db.commit()
@@ -182,13 +221,17 @@ def rename_group(
     return {"ok": True}
 
 
-@router.delete("/{group_id}/definition", status_code=204)
+@router.delete(
+    project_path + "/{group_id}/definition", status_code=204, openapi_extra=project_path_parameters
+)
+@router.delete("/groups/{group_id}/definition", status_code=204)
 def delete_group(
-    project_id: str,
+    request: Request,
     group_id: UUID,
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
+    project_id = request.path_params.get("project_id")
     group = group_for_project(db, principal, project_id, group_id, edit=True, all_projects=True)
     affected = list(
         db.scalars(select(ProjectGroup.project_id).where(ProjectGroup.group_id == group.id))
@@ -200,7 +243,7 @@ def delete_group(
     return Response(status_code=204)
 
 
-@router.put("/{group_id}")
+@router.put(project_path + "/{group_id}")
 def grant_group(
     project_id: str,
     group_id: UUID,
@@ -222,7 +265,7 @@ def grant_group(
     return {"ok": True}
 
 
-@router.delete("/{group_id}", status_code=204)
+@router.delete(project_path + "/{group_id}", status_code=204)
 def revoke_group(
     project_id: str,
     group_id: UUID,
@@ -240,15 +283,15 @@ def revoke_group(
     return Response(status_code=204)
 
 
-@router.get("/{group_id}/members")
+@router.get(project_path + "/{group_id}/members", openapi_extra=project_path_parameters)
+@router.get("/groups/{group_id}/members")
 def list_members(
-    project_id: str,
+    request: Request,
     group_id: UUID,
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права администратора проекта")
+    require_group_manager(db, principal, request.path_params.get("project_id"))
     group = db.get(ParticipantGroup, str(group_id))
     if not group or not can_edit(group, principal):
         raise HTTPException(404, "Группа недоступна")
@@ -263,14 +306,16 @@ def list_members(
     ]
 
 
-@router.put("/{group_id}/members")
+@router.put(project_path + "/{group_id}/members", openapi_extra=project_path_parameters)
+@router.put("/groups/{group_id}/members")
 def set_member(
-    project_id: str,
+    request: Request,
     group_id: UUID,
     body: GroupMemberUpdate,
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
+    project_id = request.path_params.get("project_id")
     group = group_for_project(db, principal, project_id, group_id, edit=True, all_projects=True)
     user = db.scalar(select(User).where(User.email == str(body.email).strip().casefold()))
     if user is None:
@@ -287,14 +332,20 @@ def set_member(
     return {"ok": True}
 
 
-@router.delete("/{group_id}/members/{user_id}", status_code=204)
+@router.delete(
+    project_path + "/{group_id}/members/{user_id}",
+    status_code=204,
+    openapi_extra=project_path_parameters,
+)
+@router.delete("/groups/{group_id}/members/{user_id}", status_code=204)
 def remove_member(
-    project_id: str,
+    request: Request,
     group_id: UUID,
     user_id: UUID,
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
+    project_id = request.path_params.get("project_id")
     group = group_for_project(db, principal, project_id, group_id, edit=True, all_projects=True)
     db.execute(
         delete(GroupMember).where(

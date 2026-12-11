@@ -102,39 +102,35 @@ export function Screenshot({
 }
 
 export function Discussions({
-  projects,
-  openProjects,
-  initialSite,
+  project,
+  filters,
 }: {
-  projects: Project[];
-  openProjects: () => void;
-  initialSite?: Site;
+  project: Project;
+  filters: string;
 }) {
-  const [filters] = useState(() => new URLSearchParams(location.search));
-  const [projectId, setProjectId] = useState(
-    initialSite?.projectId ?? filters.get("project") ?? "",
-  );
+  const [initialFilters] = useState(() => new URLSearchParams(filters));
+  const actualId = project.id;
   const [surface, setSurface] = useState(
-    initialSite || z.uuid().safeParse(filters.get("review")).success
+    initialFilters.get("site") ||
+      z.uuid().safeParse(initialFilters.get("review")).success
       ? "site"
-      : (z.enum(["app", "storybook", "site"]).safeParse(filters.get("source"))
-          .data ?? ""),
+      : (z
+          .enum(["app", "storybook", "site"])
+          .safeParse(initialFilters.get("source")).data ?? ""),
   );
   const [siteId, setSiteId] = useState(
-    initialSite?.id ?? z.uuid().safeParse(filters.get("site")).data ?? "",
+    z.uuid().safeParse(initialFilters.get("site")).data ?? "",
   );
   const [reviewId, setReviewId] = useState(
-    z.uuid().safeParse(filters.get("review")).data ?? "",
+    z.uuid().safeParse(initialFilters.get("review")).data ?? "",
   );
-  const [siteRows, setSiteRows] = useState<Site[]>(
-    initialSite ? [initialSite] : [],
-  );
+  const [siteRows, setSiteRows] = useState<Site[]>([]);
   const [siteError, setSiteError] = useState("");
   const [search, setSearch] = useState("");
   const [assignee, setAssignee] = useState(
     z
       .union([z.uuid(), z.literal("me"), z.literal("unassigned")])
-      .safeParse(filters.get("assignee")).data ?? "",
+      .safeParse(initialFilters.get("assignee")).data ?? "",
   );
   const [roster, setRoster] = useState<{
     projectId: string;
@@ -145,7 +141,7 @@ export function Discussions({
   const pagesLoaded = useRef(1);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [selected, setSelected] = useState(
-    z.uuid().safeParse(filters.get("thread")).data ?? "",
+    z.uuid().safeParse(initialFilters.get("thread")).data ?? "",
   );
   const initialThread = useRef(selected);
   const [archived, setArchived] = useState(false);
@@ -176,18 +172,17 @@ export function Discussions({
     >(),
   );
   const [, renderDraft] = useState(0);
-  const actualId = projects.some((p) => p.id === projectId)
-    ? projectId
-    : (projects[0]?.id ?? "");
-  const role = projects.find((project) => project.id === actualId)?.role;
-  const canAssign = role !== undefined && canManageProject(role);
+  const canAssign = canManageProject(project.role);
   const candidates = roster?.projectId === actualId ? roster.members : [];
   useEffect(() => {
     if (!actualId || location.pathname !== "/") return;
     const url = new URL(location.href);
     const current = url.href;
+    const sourceProject = url.searchParams.get("project");
+    if (sourceProject && sourceProject !== actualId)
+      url.searchParams.delete("thread");
     const values = {
-      project: projectId === actualId ? projectId : "",
+      project: actualId,
       source: surface,
       site: surface === "site" ? siteId : "",
       review: surface === "site" ? reviewId : "",
@@ -198,7 +193,7 @@ export function Discussions({
       else url.searchParams.delete(key);
     }
     if (url.href !== current) history.replaceState(history.state, "", url);
-  }, [actualId, projectId, surface, siteId, reviewId, canAssign, assignee]);
+  }, [actualId, surface, siteId, reviewId, canAssign, assignee]);
   useEffect(() => {
     if (!actualId || !canAssign) return;
     const controller = new AbortController();
@@ -226,8 +221,10 @@ export function Discussions({
       });
     return () => controller.abort();
   }, [actualId, canAssign]);
+  const needsSites =
+    surface === "site" || threads.some((item) => item.context.siteId);
   useEffect(() => {
-    if (!actualId) return;
+    if (!needsSites) return;
     const controller = new AbortController();
     void request(
       `/v1/projects/${actualId}/sites?include_expired=true`,
@@ -246,7 +243,7 @@ export function Discussions({
         if (!controller.signal.aborted) setSiteError(message(error));
       });
     return () => controller.abort();
-  }, [actualId]);
+  }, [actualId, needsSites]);
   const sitesById = new Map(siteRows.map((site) => [site.id, site]));
   const thread = threads.find((value) => value.id === selected);
   const linkedSite = thread?.context.siteId
@@ -316,7 +313,6 @@ export function Discussions({
         if (
           deepLink &&
           !appendCursor &&
-          projectId === actualId &&
           !loaded.some((thread) => thread.id === deepLink)
         ) {
           try {
@@ -356,7 +352,6 @@ export function Discussions({
     },
     [
       actualId,
-      projectId,
       search,
       surface,
       siteId,
@@ -380,7 +375,8 @@ export function Discussions({
   }, [load]);
   useEffect(() => {
     const refresh = () => {
-      if (!document.hidden && !busy && !loading) void load();
+      if (!document.hidden && !busy && !loading && pagesLoaded.current === 1)
+        void load();
     };
     const interval = setInterval(refresh, 30000);
     window.addEventListener("focus", refresh);
@@ -519,42 +515,9 @@ export function Discussions({
     history.replaceState(history.state, "", url);
   }
 
-  if (!projects.length)
-    return (
-      <Empty title="Нет проектов">
-        <button className="primary" onClick={openProjects}>
-          Открыть проекты
-        </button>
-      </Empty>
-    );
   return (
     <>
       <div className="filters">
-        <label className="sr-only" htmlFor="project-filter">
-          Проект
-        </label>
-        <select
-          id="project-filter"
-          value={actualId}
-          onChange={(event) => {
-            clearLinkedThread();
-            setProjectId(event.target.value);
-            setSiteId("");
-            setReviewId("");
-            setArchived(false);
-            setSiteRows([]);
-            setAssignee("");
-            setSelected("");
-            setReplyTarget("");
-          }}
-          disabled={busy}
-        >
-          {projects.map((project) => (
-            <option key={project.id} value={project.id}>
-              {project.name}
-            </option>
-          ))}
-        </select>
         <label className="sr-only" htmlFor="surface-filter">
           Источник
         </label>
