@@ -274,9 +274,10 @@ class Comment(Base):
     __tablename__ = "comments"
     __table_args__ = (
         CheckConstraint("status IN ('open', 'fixed', 'confirmed')", name="comments_status_valid"),
+        Index("ix_comments_thread_created_at", "thread_id", "created_at"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
-    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     body: Mapped[str] = mapped_column(Text)
     site_version: Mapped[int | None] = mapped_column(Integer)

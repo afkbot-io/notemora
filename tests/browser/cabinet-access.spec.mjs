@@ -844,3 +844,100 @@ test("группа создаётся в каталоге и подключае�
     390,
   );
 });
+
+test("обсуждения разных сайтов сохраняют общий порядок по времени сообщений", async ({
+  page,
+}) => {
+  const author = { id: "designer", name: "Дизайнер" };
+  const makeThread = (id, siteId, siteName, label, createdAt) => ({
+    id,
+    context: {
+      surface: "site",
+      siteId,
+      siteName,
+      pageTitle: "Главная",
+      pageKey: "/",
+      build: "v1",
+    },
+    anchor: { label, selector: "main" },
+    comments: [
+      {
+        id: "comment-" + id,
+        body: label,
+        author,
+        createdAt,
+        expiresAt: "2026-12-30T09:00:00Z",
+        canDelete: true,
+        captureState: "none",
+        attachments: [],
+      },
+    ],
+  });
+  const threads = [
+    makeThread(
+      "first",
+      "a",
+      "Первый сайт",
+      "Свежее сообщение",
+      "2026-12-11T09:00:00Z",
+    ),
+    makeThread(
+      "second",
+      "b",
+      "Второй сайт",
+      "Среднее сообщение",
+      "2026-12-10T09:00:00Z",
+    ),
+    makeThread(
+      "third",
+      "a",
+      "Первый сайт",
+      "Старое сообщение",
+      "2026-12-09T09:00:00Z",
+    ),
+  ];
+  const linkedId = "1bf418bd-1e51-4198-a690-9651df224f3f";
+  const linked = makeThread(
+    linkedId,
+    "b",
+    "Второй сайт",
+    "Обсуждение по ссылке",
+    "2026-12-07T09:00:00Z",
+  );
+  const older = makeThread(
+    "fourth",
+    "a",
+    "Первый сайт",
+    "Сообщение со второй страницы",
+    "2026-12-08T09:00:00Z",
+  );
+  await page.route(
+    `${origin}/api/v1/projects/${projectId}/threads/${linkedId}`,
+    (route) => route.fulfill({ json: linked }),
+  );
+  await page.route(
+    `${origin}/api/v1/projects/${projectId}/threads?**`,
+    (route) =>
+      route.fulfill({
+        json: new URL(route.request().url()).searchParams.has("cursor")
+          ? { threads: [older, linked], nextCursor: null }
+          : { threads, nextCursor: "third" },
+      }),
+  );
+  await page.goto(`${origin}/?thread=${linkedId}`);
+  const list = page.getByRole("region", { name: "Обсуждения", exact: true });
+  await expect(list.locator(".thread-row strong")).toHaveText([
+    "Свежее сообщение",
+    "Среднее сообщение",
+    "Старое сообщение",
+    "Обсуждение по ссылке",
+  ]);
+  await page.getByRole("button", { name: "Загрузить ещё" }).click();
+  await expect(list.locator(".thread-row strong")).toHaveText([
+    "Свежее сообщение",
+    "Среднее сообщение",
+    "Старое сообщение",
+    "Сообщение со второй страницы",
+    "Обсуждение по ссылке",
+  ]);
+});

@@ -26,7 +26,7 @@ export async function capture(
     targetVisible: Boolean(rect),
     method: "dom-render",
   };
-  const canvas = sandbox
+  const { canvas, targetRect } = sandbox
     ? await (
         await import("./sandbox-capture")
       ).renderSandbox(
@@ -35,11 +35,13 @@ export async function capture(
         context.scrollX,
         context.scrollY,
         context.devicePixelRatio,
+        rect ? target : null,
       )
-    : await renderWithClone(width, height);
+    : { canvas: await renderWithClone(width, height), targetRect: rect };
+  context.targetVisible = Boolean(targetRect);
   let result = canvas;
   try {
-    if (rect) result = focusCanvas(canvas, rect, width, height);
+    if (targetRect) result = focusCanvas(canvas, targetRect, width, height);
     let blob = await encode(result, "image/png");
     const uploadLimit = 5 * 1024 * 1024;
     if (blob.size > uploadLimit) {

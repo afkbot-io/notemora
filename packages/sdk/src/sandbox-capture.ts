@@ -19,6 +19,74 @@ function includeInSnapshot(node: HTMLElement): boolean {
   );
 }
 
+type Rect = { left: number; top: number; width: number; height: number };
+type SandboxCapture = { canvas: HTMLCanvasElement; targetRect: Rect | null };
+
+async function decodeSvg(markup: string) {
+  const image = new Image();
+  image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(markup);
+  await image.decode();
+  return image;
+}
+
+function targetMask(content: Element, marker: string): boolean {
+  const target = content.querySelector<HTMLElement | SVGElement>(`[${marker}]`);
+  if (!target?.style) return false;
+  // Прячем пиксели, сохраняя раскладку клона, включая отступы и прокрутку.
+  for (const node of content.querySelectorAll<HTMLElement | SVGElement>("*")) {
+    if (node.style && node.style.visibility !== "collapse")
+      node.style.setProperty("visibility", "hidden", "important");
+  }
+  target.style.setProperty("visibility", "visible", "important");
+  target.style.setProperty("color", "transparent", "important");
+  target.style.setProperty("background", "transparent", "important");
+  target.style.setProperty("text-shadow", "none", "important");
+  target.style.setProperty("box-shadow", "none", "important");
+  target.style.setProperty("outline", "2px solid #ff00ff", "important");
+  target.style.setProperty("outline-offset", "-1px", "important");
+  return true;
+}
+
+function measureTarget(
+  image: HTMLImageElement,
+  width: number,
+  height: number,
+): Rect | null {
+  const mask = document.createElement("canvas");
+  mask.width = width;
+  mask.height = height;
+  const context = mask.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  try {
+    context.drawImage(image, 0, 0, width, height);
+    const pixels = context.getImageData(0, 0, width, height).data;
+    let left = width,
+      top = height,
+      right = -1,
+      bottom = -1;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (
+        (pixels[i] ?? 0) < 220 ||
+        (pixels[i + 1] ?? 255) > 35 ||
+        (pixels[i + 2] ?? 0) < 220 ||
+        !pixels[i + 3]
+      )
+        continue;
+      const x = (i / 4) % width;
+      const y = Math.floor(i / 4 / width);
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+    return right >= left && bottom >= top
+      ? { left, top, width: right + 1 - left, height: bottom + 1 - top }
+      : null;
+  } finally {
+    mask.width = 0;
+  }
+}
+
 async function drawViewport(
   root: HTMLElement,
   width: number,
@@ -26,20 +94,28 @@ async function drawViewport(
   x: number,
   y: number,
   pixelRatio: number,
+  target: Element | null,
   signal: AbortSignal,
-): Promise<HTMLCanvasElement> {
-  const snapshot = await toSvg(root, {
-    width,
-    height,
-    style: {
-      overflow: "visible",
-      height: `${Math.max(height, root.scrollHeight)}px`,
-    },
-    filter: includeInSnapshot,
-    skipFonts: true,
-    includeQueryParams: true,
-    fetchRequestInit: { credentials: "omit", signal },
-  });
+): Promise<SandboxCapture> {
+  const marker = `data-review-capture-${crypto.randomUUID()}`;
+  target?.setAttribute(marker, "");
+  let snapshot: string;
+  try {
+    snapshot = await toSvg(root, {
+      width,
+      height,
+      style: {
+        overflow: "visible",
+        height: `${Math.max(height, root.scrollHeight)}px`,
+      },
+      filter: includeInSnapshot,
+      skipFonts: true,
+      includeQueryParams: true,
+      fetchRequestInit: { credentials: "omit", signal },
+    });
+  } finally {
+    target?.removeAttribute(marker);
+  }
   signal.throwIfAborted();
 
   const svg = new DOMParser().parseFromString(
@@ -59,11 +135,13 @@ async function drawViewport(
   content.setAttribute("width", String(Math.max(width, x + width)));
   content.setAttribute("height", String(Math.max(height, y + height)));
 
-  const image = new Image();
-  image.src =
-    "data:image/svg+xml;charset=utf-8," +
-    encodeURIComponent(new XMLSerializer().serializeToString(svg));
-  await image.decode();
+  const serializer = new XMLSerializer();
+  const base = decodeSvg(serializer.serializeToString(svg));
+  const mask =
+    target && targetMask(content, marker)
+      ? decodeSvg(serializer.serializeToString(svg)).catch(() => undefined)
+      : undefined;
+  const [image, outline] = await Promise.all([base, mask]);
   signal.throwIfAborted();
 
   const scale = Math.min(
@@ -79,7 +157,20 @@ async function drawViewport(
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvas;
+  const maskWidth = Math.min(width, canvas.width);
+  const maskHeight = Math.min(height, canvas.height);
+  const rect = outline && measureTarget(outline, maskWidth, maskHeight);
+  return {
+    canvas,
+    targetRect: rect
+      ? {
+          left: (rect.left * width) / maskWidth,
+          top: (rect.top * height) / maskHeight,
+          width: (rect.width * width) / maskWidth,
+          height: (rect.height * height) / maskHeight,
+        }
+      : null,
+  };
 }
 
 /** Рендерит viewport внутри документа sandbox без создания дочернего iframe. */
@@ -89,7 +180,8 @@ export async function renderSandbox(
   x: number,
   y: number,
   pixelRatio: number,
-): Promise<HTMLCanvasElement> {
+  target: Element | null,
+): Promise<SandboxCapture> {
   const root = document.documentElement;
   if (!includeInSnapshot(root)) throw new Error("Снимок страницы отключён");
   const deadline = AbortSignal.timeout(6000);
@@ -99,7 +191,7 @@ export async function renderSandbox(
     });
   });
   return Promise.race([
-    drawViewport(root, width, height, x, y, pixelRatio, deadline),
+    drawViewport(root, width, height, x, y, pixelRatio, target, deadline),
     timeout,
   ]);
 }
