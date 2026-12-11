@@ -16,7 +16,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import exists, func, or_, select, true, tuple_
 from sqlalchemy.orm import Session
 
 from .auth import (
@@ -93,14 +93,19 @@ def threads(
     """Возвращает до 100 обсуждений с keyset-пагинацией, поиск только по своему проекту."""
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:read")
+    now = utcnow()
+    activity = (
+        select(Comment.created_at.label("latest"))
+        .where(Comment.thread_id == Thread.id, Comment.expires_at > now)
+        .order_by(Comment.created_at.desc())
+        .limit(1)
+        .lateral()
+    )
     query = (
         select(Thread)
-        .where(
-            Thread.project_id == project_id,
-            visible_thread(principal),
-            exists().where(Comment.thread_id == Thread.id, Comment.expires_at > utcnow()),
-        )
-        .order_by(Thread.id)
+        .join(activity, true())
+        .where(Thread.project_id == project_id, visible_thread(principal))
+        .order_by(activity.c.latest.desc(), Thread.id.desc())
     )
     if surface:
         if surface not in {"app", "storybook", "site"}:
@@ -124,8 +129,6 @@ def threads(
     elif assignee is not None:
         user_id = principal.user.id if assignee == "me" else str(assignee)
         query = query.where(Thread.assignee_id == user_id)
-    if cursor:
-        query = query.where(Thread.id > str(cursor))
     if search := search.strip():
         pattern = (
             "%" + search.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -143,7 +146,7 @@ def threads(
                 ),
                 exists().where(
                     Comment.thread_id == Thread.id,
-                    Comment.expires_at > utcnow(),
+                    Comment.expires_at > now,
                     or_(
                         search_text(Comment.body, pattern),
                         exists().where(User.id == Comment.user_id, search_text(User.name, pattern)),
@@ -151,6 +154,15 @@ def threads(
                 ),
             )
         )
+    if cursor:
+        cursor_activity = db.scalar(
+            query.with_only_columns(activity.c.latest)
+            .where(Thread.id == str(cursor))
+            .order_by(None)
+        )
+        if cursor_activity is None:
+            raise HTTPException(422, "Список обсуждений изменился. Обновите его.")
+        query = query.where(tuple_(activity.c.latest, Thread.id) < (cursor_activity, str(cursor)))
     rows = list(db.scalars(query.limit(101)))
     return {
         "threads": threads_json(db, rows[:100], principal, role),

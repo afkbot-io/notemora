@@ -28,21 +28,27 @@ export function ThreadGroups({
   busy: boolean;
   select: (id: string) => void;
 }) {
-  const groups = new Map<string, { name: string; threads: Thread[] }>();
+  const groups: { key: string; id: string; name: string; threads: Thread[] }[] =
+    [];
   for (const thread of threads) {
     const key = thread.context.siteId ?? thread.context.surface;
-    const group = groups.get(key);
-    if (group) group.threads.push(thread);
+    const previous = groups.at(-1);
+    if (previous?.key === key) previous.threads.push(thread);
     else
-      groups.set(key, { name: sourceName(thread, sites), threads: [thread] });
+      groups.push({
+        key,
+        id: thread.id,
+        name: sourceName(thread, sites),
+        threads: [thread],
+      });
   }
-  return Array.from(groups, ([id, group]) => (
+  return groups.map((group) => (
     <section
       className="thread-group"
-      aria-labelledby={`thread-group-${id}`}
-      key={id}
+      aria-labelledby={`thread-group-${group.id}`}
+      key={group.id}
     >
-      <h2 id={`thread-group-${id}`}>{group.name}</h2>
+      <h2 id={`thread-group-${group.id}`}>{group.name}</h2>
       <ul className="thread-items">
         {group.threads.map((thread) => {
           const last = thread.comments.at(-1);

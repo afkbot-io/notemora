@@ -16,6 +16,18 @@ import { SiteReviews } from "./SiteReviews";
 import { sourceName, ThreadGroups } from "./ThreadGroups";
 import { Empty, Notice } from "./ui";
 
+function compareThreadActivity(a: Thread, b: Thread) {
+  const first = a.comments.at(-1)?.createdAt ?? "";
+  const second = b.comments.at(-1)?.createdAt ?? "";
+  const fraction = (value: string) =>
+    Number(value.match(/\.(\d{1,6})/)?.[1]?.padEnd(6, "0") ?? 0);
+  return (
+    (Date.parse(second) || 0) - (Date.parse(first) || 0) ||
+    fraction(second) - fraction(first) ||
+    b.id.localeCompare(a.id)
+  );
+}
+
 /** Ссылка на сайт открывает сохранённый маршрут и привязанный комментарий. */
 function sourceLink(thread: Thread) {
   if (!thread.context.url) return "";
@@ -321,7 +333,10 @@ export function Discussions({
               threadSchema,
               { signal },
             );
-            if (!reviewId || item.reviewId === reviewId) loaded.unshift(item);
+            if (!reviewId || item.reviewId === reviewId) {
+              loaded.push(item);
+              loaded.sort(compareThreadActivity);
+            }
           } catch (error) {
             linkError = message(error);
           }
@@ -330,7 +345,10 @@ export function Discussions({
           setThreads((previous) => {
             if (!appendCursor) return loaded;
             const shown = new Set(previous.map(({ id }) => id));
-            return [...previous, ...loaded.filter(({ id }) => !shown.has(id))];
+            return [
+              ...previous,
+              ...loaded.filter(({ id }) => !shown.has(id)),
+            ].sort(compareThreadActivity);
           });
           setNextCursor(cursor);
           pagesLoaded.current = appendCursor ? pagesLoaded.current + 1 : count;

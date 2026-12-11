@@ -53,6 +53,22 @@ async function mockSite(
             },
       );
     }
+    if (path === "/capture.html")
+      return route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: `<!doctype html><meta charset="utf-8"><style>
+          body { margin: 0; padding: 45px; font: 16px system-ui; }
+          main { display: flex; gap: 12px; align-items: center; }
+          input { width: 140px; }
+          strong { display: block; width: 200px; padding: 8px; background: #d23ab1; }
+        </style>
+        <main><input value="Закрытое поле"><strong data-review-id="capture-target">Нужный заголовок</strong></main>
+        <script type="module">
+          import {initReview} from "/__notemora/sdk/review.js";
+          initReview({serviceUrl:"${origin}",projectId:"fixture-project",surface:"site",
+            siteSessionPath:"/__notemora/widget"});
+        </script>`,
+      });
     if (path === "/overview.html")
       return route.fulfill({
         contentType: "text/html; charset=utf-8",
@@ -431,4 +447,69 @@ test("показ блока переводит на другой HTML-докум
     widget.locator('[data-review-highlight="reveal"]'),
     heading,
   );
+});
+
+test("снимок обводит элемент на отрисованной копии после скрытия полей", async ({
+  page,
+  context,
+}) => {
+  await context.addInitScript(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      const pixels = this.getContext("2d").getImageData(
+        0,
+        0,
+        this.width,
+        this.height,
+      ).data;
+      const bounds = (color) => {
+        let left = this.width,
+          top = this.height,
+          right = -1,
+          bottom = -1;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (
+            pixels[i] !== color[0] ||
+            pixels[i + 1] !== color[1] ||
+            pixels[i + 2] !== color[2]
+          )
+            continue;
+          const x = (i / 4) % this.width;
+          const y = Math.floor(i / 4 / this.width);
+          left = Math.min(left, x);
+          top = Math.min(top, y);
+          right = Math.max(right, x);
+          bottom = Math.max(bottom, y);
+        }
+        return [left, top, right, bottom];
+      };
+      document.documentElement.dataset.fixtureCapture = JSON.stringify({
+        target: bounds([210, 58, 177]),
+        frame: bounds([49, 91, 223]),
+      });
+      return encode.apply(this, args);
+    };
+  });
+  await mockSite(context, false, true);
+  await page.goto(origin + `/sites/${siteId}/capture.html`);
+  const frame = page.frameLocator("iframe");
+  const widget = frame.locator("[data-review-widget]");
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget.getByRole("button", { name: /Выбрать блок/ }).click();
+  await frame.getByText("Нужный заголовок", { exact: true }).click();
+  await widget
+    .getByRole("textbox", { name: "Комментарий" })
+    .fill("Проверить рамку");
+  await widget.getByRole("button", { name: "Отправить" }).click();
+  await expect(
+    widget.getByText("Проверить рамку", { exact: true }),
+  ).toBeVisible();
+  const result = JSON.parse(
+    await frame.locator("html").getAttribute("data-fixture-capture"),
+  );
+  const [left, top, right, bottom] = result.target;
+  expect(right - left).toBeGreaterThan(170);
+  expect(bottom - top).toBeGreaterThan(15);
+  for (const [index, coordinate] of result.frame.entries())
+    expect(Math.abs(coordinate - result.target[index])).toBeLessThan(8);
 });
