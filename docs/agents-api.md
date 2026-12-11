@@ -81,6 +81,11 @@ GET    /api/v1/projects/{projectId}/attachments/{attachmentId}
 GET    /api/v1/projects/{projectId}/sites
 POST   /api/v1/projects/{projectId}/sites
 POST   /api/v1/projects/{projectId}/sites/files
+PATCH  /api/v1/projects/{projectId}/sites/{siteId}
+GET    /api/v1/projects/{projectId}/site-folders
+POST   /api/v1/projects/{projectId}/site-folders
+PATCH  /api/v1/projects/{projectId}/site-folders/{folderId}
+DELETE /api/v1/projects/{projectId}/site-folders/{folderId}
 PUT    /api/v1/projects/{projectId}/sites/{siteId}/files
 PUT    /api/v1/projects/{projectId}/sites/{siteId}
 DELETE /api/v1/projects/{projectId}/sites/{siteId}
@@ -156,3 +161,16 @@ curl --fail-with-body \
 Для обновления отправьте тот же набор полей методом `PUT` по адресу
 `/api/v1/projects/<projectId>/sites/<siteId>`. При сетевом таймауте после
 первой загрузки запросите список сайтов перед повторной публикацией.
+
+При публикации нового сайта можно передать `folderId` в JSON для `POST .../sites/files`
+или в multipart для `POST .../sites`. Владелец новой публикации — автор запроса.
+`PATCH .../sites/{siteId}` принимает `folderId` и `ownerId`. Передавайте только
+изменяемые поля. `null` переносит сайт в корень или снимает назначение владельца.
+Доступ к сайту определяется ролью в проекте. Ссылка, версия и срок действия при
+перемещении сохраняются.
+
+В запросах создания и изменения папки используются `name` и `parentId`.
+`parentId: null` означает корень проекта. При удалении сайты и подпапки
+переносятся в родительскую папку, а для папки верхнего уровня — в корень проекта.
+Мутации каталога требуют роли члена команды или администратора проекта.
+Для запросов с PAT нужен scope `sites:publish`.

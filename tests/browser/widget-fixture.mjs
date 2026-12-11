@@ -16,6 +16,8 @@ async function mockService(
     twoComments = false,
     guest = false,
     keycloakEnabled = false,
+    surface = "app",
+    pageKey = "checkout-fixture",
   },
 ) {
   const headers = {
@@ -26,8 +28,8 @@ async function mockService(
   const thread = {
     id: "thread-delivery",
     context: {
-      surface: "app",
-      pageKey: "checkout-fixture",
+      surface,
+      pageKey,
       pageTitle: "Оформление заказа",
       build: "fixture",
       viewport: { width: 1280, height: 900 },
@@ -233,6 +235,8 @@ export async function openWidget(
     keycloakEnabled = false,
     embedded = false,
     pageUrl = origin,
+    surface = "app",
+    pageKey = "checkout-fixture",
     twoComments = false,
     guest = false,
   } = {},
@@ -243,6 +247,8 @@ export async function openWidget(
     twoComments,
     guest,
     keycloakEnabled,
+    surface,
+    pageKey,
   });
   await context.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -274,7 +280,7 @@ export async function openWidget(
       body: `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SDK fixture</title>
       <style>body{margin:0;background:#f5f7fb;font:16px/1.5 system-ui;color:#182438;min-height:2200px}main{margin:96px 24px;width:min(340px,calc(100vw - 48px))}article{padding:24px;background:white;border:1px solid #dce3ef;border-radius:14px;margin:24px 0}h1{font-size:24px}button{padding:12px;border:1px solid #bcc9de;border-radius:10px;background:white;font:inherit;cursor:pointer}#delivery{margin-top:${belowFold ? 1400 : 24}px}#confirm{margin-top:48px}input{display:block;padding:12px;margin-top:32px;width:100%;box-sizing:border-box}</style>
       <main><h1>Оформление заказа</h1><article id="delivery" data-review-id="delivery" data-review-label="Способ получения"><h2>Доставка</h2><button id="nested">Изменить адрес</button></article><button id="confirm" data-review-id="confirm" data-review-label="Подтвердить заказ">Подтвердить заказ</button><input aria-label="Поле страницы"></main>
-      <script type="module">import{initReview}from'/sdk/review.js';window.pageKey='checkout-fixture';window.review=initReview({serviceUrl:${JSON.stringify(service)},projectId:'synthetic-ui',surface:'app',build:'fixture',screenshots:false,page:()=>({key:window.pageKey,title:'Оформление заказа'})});document.querySelector('#confirm').addEventListener('click',()=>{document.body.dataset.activated='true'});</script></html>`,
+      <script type="module">import{initReview}from'/sdk/review.js';window.pageKey=${JSON.stringify(pageKey)};window.review=initReview({serviceUrl:${JSON.stringify(service)},projectId:'synthetic-ui',surface:${JSON.stringify(surface)},build:'fixture',screenshots:false,page:()=>({key:window.pageKey,title:'Оформление заказа'})});document.querySelector('#confirm').addEventListener('click',()=>{document.body.dataset.activated='true'});</script></html>`,
     });
   });
   await page.goto(embedded ? `${origin}/frame-host` : pageUrl);

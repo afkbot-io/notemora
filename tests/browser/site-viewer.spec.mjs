@@ -53,6 +53,16 @@ async function mockSite(
             },
       );
     }
+    if (path === "/overview.html")
+      return route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: `<!doctype html><meta charset="utf-8"><h1>Обзор</h1>
+          <script type="module">
+            import {initReview} from "/__notemora/sdk/review.js";
+            initReview({serviceUrl:"${origin}",projectId:"fixture-project",surface:"site",
+              siteSessionPath:"/__notemora/widget",screenshots:false});
+          </script>`,
+      });
     if (path === "/guide")
       return route.fulfill({
         contentType: "text/html; charset=utf-8",
@@ -391,4 +401,34 @@ test("без доступа показывает отказ и не открыв
     page.getByText("Проект недоступен", { exact: true }),
   ).toBeVisible();
   await expect(page.locator("iframe")).toHaveCount(0);
+});
+
+test("показ блока переводит на другой HTML-документ опубликованного сайта", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true);
+  await page.goto(origin + pagePath);
+  const frame = page.frameLocator("iframe");
+  const widget = frame.locator("[data-review-widget]");
+  const heading = frame.getByRole("heading", { name: "Анализ крови" });
+  const body = "Замечание к руководству";
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget.getByRole("button", { name: /Выбрать блок/ }).click();
+  await heading.click();
+  await widget.getByRole("textbox", { name: "Комментарий" }).fill(body);
+  await widget.getByRole("button", { name: "Отправить" }).click();
+  await expect(widget.getByText(body, { exact: true })).toBeVisible();
+
+  await page.goto(`${origin}/sites/${siteId}/overview.html`);
+  await expect(frame.getByRole("heading", { name: "Обзор" })).toBeVisible();
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget.getByRole("button", { name: "Эта страница" }).click();
+  await widget.getByRole("button").filter({ hasText: body }).click();
+  await widget.getByRole("button", { name: "Показать блок" }).click();
+  await expect(page).toHaveURL(origin + pagePath);
+  await expectAligned(
+    widget.locator('[data-review-highlight="reveal"]'),
+    heading,
+  );
 });
