@@ -68,7 +68,14 @@ export function SiteViewer({
         next.pathname.startsWith("/__notemora/")
       )
         return;
-      next.searchParams.delete("__notemora_view");
+      next.search = next.search
+        .slice(1)
+        .split("&")
+        .filter((part) => {
+          const key = new URLSearchParams(part).keys().next().value;
+          return key !== "__notemora_view" && key !== "__notemora_thread";
+        })
+        .join("&");
       currentTarget.current = next.pathname + next.search + next.hash;
       setReady(true);
       const path = `/sites/${siteId}${currentTarget.current}`;

@@ -151,6 +151,7 @@ class Context(Wire):
     viewport: Viewport
     locale: str = Field(default="ru", max_length=20)
     url: str = Field(default="", max_length=1500)
+    site_path: str | None = Field(default=None, max_length=1800)
     commit_sha: str = Field(default="", max_length=64)
 
 

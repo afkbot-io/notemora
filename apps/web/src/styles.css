@@ -823,6 +823,8 @@ td button {
 }
 .screenshot {
   display: block;
+  width: fit-content;
+  max-width: 100%;
   border: 1px solid #e0e6f0;
   border-radius: 9px;
   overflow: hidden;
@@ -832,10 +834,13 @@ td button {
 .screenshot img {
   display: block;
   height: auto;
-  max-height: 340px;
+  max-height: 160px;
   max-width: 100%;
   margin: auto;
   object-fit: contain;
+}
+.thread-route {
+  overflow-wrap: anywhere;
 }
 .reply-form {
   padding: 26px 28px;

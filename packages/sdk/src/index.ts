@@ -20,6 +20,14 @@ import { ReviewClient, ReviewError } from "./client";
 import type { MessageInput } from "./client";
 import { capture } from "./capture";
 import { placeToolbar } from "./toolbar";
+import {
+  savedSitePath,
+  sectionPath,
+  sitePath,
+  siteThreadId,
+  SITE_THREAD_PARAM,
+  SITE_VIEW_PARAM,
+} from "./site-route";
 import type { Capture } from "./capture";
 import type {
   CommentMark,
@@ -187,7 +195,12 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let pickerControlBase: Element | undefined;
   let reveal: { key: string; pageKey: string; keyboard: boolean } | undefined;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
-  let pageKey = context().pageKey;
+  let pageKey = pageIdentity(context());
+  const initialThread = options.siteSessionPath
+    ? new URL(location.href).searchParams.get(SITE_THREAD_PARAM)
+    : null;
+  let pendingThread =
+    initialThread && siteThreadId.test(initialThread) ? initialThread : null;
   const drafts = new Map<string, Draft>();
   const blobUrls = new Map<string, string>();
   const client = new ReviewClient(
@@ -223,11 +236,20 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       viewport: { width: innerWidth, height: innerHeight },
       locale: document.documentElement.lang || "ru",
       url: safePageUrl(location.href),
+      sitePath: options.siteSessionPath ? sitePath(url) : undefined,
     };
+  }
+  function pageIdentity(page: ReviewContext) {
+    return page.sitePath ?? page.pageKey;
+  }
+  function samePage(saved: ReviewContext, current: ReviewContext) {
+    return saved.sitePath && current.sitePath
+      ? saved.sitePath === current.sitePath
+      : saved.sitePath === undefined && saved.pageKey === current.pageKey;
   }
   function currentKey() {
     return selected
-      ? selected.context.pageKey + "\n" + selected.anchor.key
+      ? pageIdentity(selected.context) + "\n" + selected.anchor.key
       : "";
   }
   function draftKey() {
@@ -281,11 +303,27 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       const data = await client.list(options.surface, signal);
       if (current !== revision || destroyed) return;
       threads = data;
-      if (selected) {
+      if (pendingThread) {
+        const found = live().find((thread) => thread.id === pendingThread);
+        pendingThread = null;
+        if (found) {
+          active = panel = true;
+          selected = {
+            anchor: found.anchor,
+            context: found.context,
+            threadId: found.id,
+          };
+          requestAnimationFrame(() => {
+            if (!destroyed) showBlock();
+          });
+        }
+      } else if (selected) {
         const found = data.find(
           (thread) =>
-            thread.context.pageKey === selected?.context.pageKey &&
-            thread.anchor.key === selected?.anchor.key,
+            thread.id === selected?.threadId ||
+            (selected &&
+              samePage(thread.context, selected.context) &&
+              thread.anchor.key === selected.anchor.key),
         );
         if (found) selected.threadId = found.id;
       }
@@ -357,15 +395,22 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     }
   }
   function beginCapture(value: Draft, anchor: ReviewAnchor) {
-    if (!value.shot && options.screenshots !== false)
-      value.shot = capture(
-        anchor,
-        selected?.context.pageKey === context().pageKey,
-        Boolean(options.siteSessionPath),
-      ).catch(() => null);
+    const page = context();
+    if (
+      value.shot ||
+      options.screenshots === false ||
+      !selected ||
+      !samePage(selected.context, page)
+    )
+      return;
+    value.shot = capture(anchor, true, Boolean(options.siteSessionPath))
+      .then((shot) =>
+        pageIdentity(page) === pageIdentity(context()) ? shot : null,
+      )
+      .catch(() => null);
   }
   function choose(selection: Selection) {
-    pageKey = context().pageKey;
+    pageKey = pageIdentity(context());
     selected = selection;
     panel = true;
     picking = false;
@@ -399,7 +444,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
           attachmentIds: value.uploaded ?? [],
           captureState: value.uploaded?.length
             ? "captured"
-            : options.screenshots === false
+            : !value.shot
               ? "none"
               : "failed",
         };
@@ -422,10 +467,9 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         ...threads.filter((thread) => thread.id !== result.id),
         result,
       ];
-      selected =
-        selection.context.pageKey === context().pageKey
-          ? { ...selection, threadId: result.id, replyTo: undefined }
-          : undefined;
+      selected = samePage(selection.context, context())
+        ? { ...selection, threadId: result.id, replyTo: undefined }
+        : undefined;
       drafts.delete(intentKey);
     } catch (value) {
       failure(value);
@@ -480,9 +524,43 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       render();
     }
   }
+  function openSiteThread(
+    path: string | undefined,
+    threadId: string | undefined,
+  ) {
+    if (
+      !options.siteSessionPath ||
+      !path?.startsWith("/") ||
+      !threadId ||
+      !siteThreadId.test(threadId)
+    )
+      return false;
+    const current = new URL(location.href);
+    const viewId = current.searchParams.get(SITE_VIEW_PARAM);
+    const candidate = new URL(path, current.origin);
+    const route = sitePath(candidate);
+    if (
+      !viewId ||
+      !route ||
+      candidate.origin !== current.origin ||
+      route === sitePath(current)
+    )
+      return false;
+    const destination = new URL(route, current.origin);
+    const internal = new URLSearchParams({
+      [SITE_VIEW_PARAM]: viewId,
+      [SITE_THREAD_PARAM]: threadId,
+    });
+    destination.search += (destination.search ? "&" : "?") + internal;
+    location.assign(destination.href);
+    return true;
+  }
   function showBlock() {
     if (!selected) return;
-    if (selected.context.pageKey !== context().pageKey) {
+    const current = context();
+    if (!samePage(selected.context, current)) {
+      if (openSiteThread(savedSitePath(selected.context), selected.threadId))
+        return;
       error = "Откройте исходную страницу: " + selected.context.pageTitle;
       render();
       return;
@@ -498,6 +576,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       !node.getClientRects().length ||
       getComputedStyle(node).visibility === "hidden"
     ) {
+      if (
+        !selected.context.sitePath &&
+        openSiteThread(sectionPath(node), selected.threadId)
+      )
+        return;
       error = "Блок сейчас скрыт на странице.";
       render();
       return;
@@ -505,7 +588,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     cancelReveal();
     reveal = {
       key: currentKey(),
-      pageKey: context().pageKey,
+      pageKey: pageIdentity(current),
       keyboard: shadow.activeElement?.matches(":focus-visible") ?? false,
     };
     panel = false;
@@ -536,7 +619,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       !active ||
       picking ||
       previous.key !== currentKey() ||
-      previous.pageKey !== context().pageKey
+      previous.pageKey !== pageIdentity(context())
     )
       return;
     panel = true;
@@ -640,7 +723,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         childButton.disabled = !navigatePicker("ArrowDown");
         return highlighter.show(target, "pick", pickBase());
       }
-    } else if (selected && selected.context.pageKey === context().pageKey) {
+    } else if (selected && samePage(selected.context, context())) {
       const node = locate(selected.anchor);
       if (node) return highlighter.show(node, reveal ? "reveal" : "selected");
     }
@@ -706,9 +789,9 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     positionToolbar();
     drawHighlight();
     if (!enabled || !active || !session || picking) return;
-    const pageKey = context().pageKey;
-    for (const thread of live().filter(
-      (thread) => thread.context.pageKey === pageKey,
+    const current = context();
+    for (const thread of live().filter((thread) =>
+      samePage(thread.context, current),
     )) {
       const node = locate(thread.anchor);
       const rect = node && visibleRect(node);
@@ -732,10 +815,19 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     }
   }
   function image(id: string) {
+    const link = element("a", "", "snapshot");
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.setAttribute("aria-label", "Открыть снимок");
     const node = element("img");
     node.alt = "Снимок интерфейса";
+    link.append(node);
+    const open = (url: string) => {
+      link.href = url;
+      node.src = url;
+    };
     const cached = blobUrls.get(id);
-    if (cached) node.src = cached;
+    if (cached) open(cached);
     else
       void client
         .image(id, signal)
@@ -744,12 +836,12 @@ export function initReview(options: ReviewOptions): ReviewWidget {
           const previous = blobUrls.get(id);
           const url = previous ?? URL.createObjectURL(blob);
           if (!previous) blobUrls.set(id, url);
-          node.src = url;
+          open(url);
         })
         .catch(() => {
-          node.replaceWith(element("span", "Снимок недоступен", "muted"));
+          link.replaceWith(element("span", "Снимок недоступен", "muted"));
         });
-    return node;
+    return link;
   }
   function render() {
     if (destroyed) return;
@@ -760,7 +852,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         picking ||
         panel ||
         reveal.key !== currentKey() ||
-        reveal.pageKey !== context().pageKey)
+        reveal.pageKey !== pageIdentity(context()))
     )
       cancelReveal();
     if (!picking) clearPointer();
@@ -903,6 +995,14 @@ export function initReview(options: ReviewOptions): ReviewWidget {
             back,
             element("div", selected.context.pageTitle, "block-label"),
           );
+          if (selected.context.sitePath)
+            body.append(
+              element(
+                "p",
+                selected.context.sitePath,
+                "block-label thread-route",
+              ),
+            );
           const controls = element("div", "", "controls");
           const show = action("Показать блок", showBlock);
           show.dataset.focus = "show-block";
@@ -1054,12 +1154,14 @@ export function initReview(options: ReviewOptions): ReviewWidget {
           );
           body.append(controls);
           const query = search.trim().toLocaleLowerCase();
+          const current = context();
           const list = live().filter(
             (thread) =>
-              (allPages || thread.context.pageKey === context().pageKey) &&
+              (allPages || samePage(thread.context, current)) &&
               (!query ||
                 [
                   thread.context.pageTitle,
+                  thread.context.sitePath ?? "",
                   thread.anchor.label,
                   ...thread.comments.map((comment) => comment.body),
                 ].some((value) => value.toLocaleLowerCase().includes(query))),
@@ -1219,8 +1321,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     const page = context();
     const existing = live().find(
       (thread) =>
-        thread.context.pageKey === page.pageKey &&
-        thread.anchor.key === anchor.key,
+        samePage(thread.context, page) && thread.anchor.key === anchor.key,
     );
     choose({ anchor, context: page, threadId: existing?.id });
   }
@@ -1390,7 +1491,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         signal,
       );
       if (!result) return;
-      pageKey = context().pageKey;
+      pageKey = pageIdentity(context());
       active = true;
       panel = true;
       void completeLogin(result);
@@ -1431,7 +1532,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     },
     refreshContext() {
       if (destroyed) return;
-      const nextPage = context().pageKey;
+      const nextPage = pageIdentity(context());
       if (pageKey !== nextPage) {
         selected = undefined;
         picking = false;

@@ -8,9 +8,16 @@ const pagePath = `/sites/${siteId}/guide?mode=demo#intro`;
 const frameUrl = `${origin}/guide?mode=demo&__notemora_view=fixture#intro`;
 const siteCors = { "access-control-allow-origin": "null" };
 
-async function mockSite(context, denied = false) {
+async function mockSite(
+  context,
+  denied = false,
+  routed = false,
+  initialThread = undefined,
+) {
+  let savedThread = initialThread;
   await context.route(`${origin}/**`, async (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
     if (path === "/api/auth/me")
       return route.fulfill({
         json: {
@@ -30,32 +37,44 @@ async function mockSite(context, denied = false) {
       expect(await route.request().headerValue("x-csrf-token")).toBe(
         "fixture-csrf",
       );
-      expect(route.request().postDataJSON()).toEqual({
-        siteId,
-        target: "/guide?mode=demo#intro",
-      });
+      const { target } = route.request().postDataJSON();
+      expect(route.request().postDataJSON()).toMatchObject({ siteId });
+      if (!routed) expect(target).toBe("/guide?mode=demo#intro");
+      const view = new URL(target, origin);
+      view.searchParams.set("__notemora_view", "fixture");
       return route.fulfill(
         denied
           ? { status: 404, json: { detail: "Проект недоступен" } }
-          : { json: { name: "Сайт проекта", url: frameUrl } },
+          : {
+              json: {
+                name: "Сайт проекта",
+                url: routed ? view.href : frameUrl,
+              },
+            },
       );
     }
     if (path === "/guide")
       return route.fulfill({
         contentType: "text/html; charset=utf-8",
         body: `<!doctype html><meta charset="utf-8"><h1>Руководство</h1>
+        <a href="#intro">Введение</a><a href="#summary">Итоги</a>
         <article data-review-id="test-card" data-review-label="Карточка анализа"
+          data-page="intro"
           style="width:450px;padding:24px;border:1px solid">
           <h2>Анализ крови</h2><p>Результат за <strong>1 день</strong></p>
           <ul><li><strong>Подготовка.</strong> Прийти натощак.</li>
           <li>Записаться на приём.</li></ul>
         </article><script>
-          parent.postMessage({type:"notemora:site-route",path:"/guide?mode=demo#intro"},"${origin}");
+          const route = new URL(location.href);
+          route.searchParams.delete("__notemora_view");
+          route.searchParams.delete("__notemora_thread");
+          if (${routed}) document.querySelector("article").hidden = route.hash !== "#intro";
+          parent.postMessage({type:"notemora:site-route",path:route.pathname+route.search+route.hash},"${origin}");
         </script>
         <script type="module">
           import {initReview} from "/__notemora/sdk/review.js";
           initReview({serviceUrl:"${origin}",projectId:"fixture-project",surface:"site",
-            siteSessionPath:"/__notemora/widget",screenshots:false});
+            siteSessionPath:"/__notemora/widget",screenshots:${routed}});
         </script>`,
       });
     if (path.startsWith("/__notemora/sdk/") && path.endsWith(".js"))
@@ -78,7 +97,7 @@ async function mockSite(context, denied = false) {
           user: { id: "fixture", name: "Участник" },
         },
       });
-    if (path.endsWith("/threads")) {
+    if (path.endsWith("/threads") || path.endsWith("/attachments")) {
       if (route.request().method() === "OPTIONS")
         return route.fulfill({
           status: 204,
@@ -88,33 +107,47 @@ async function mockSite(context, denied = false) {
             "access-control-allow-headers": "authorization, content-type",
           },
         });
-      if (route.request().method() === "POST") {
-        const { anchor, body, context } = route.request().postDataJSON();
+      if (path.endsWith("/attachments"))
         return route.fulfill({
           status: 201,
           headers: siteCors,
           json: {
-            id: "fixture-thread",
-            anchor,
-            context,
-            comments: [
-              {
-                id: "fixture-comment",
-                body,
-                author: { id: "fixture", name: "Участник" },
-                createdAt: new Date().toISOString(),
-                expiresAt: new Date(Date.now() + 86400000).toISOString(),
-                canDelete: true,
-                captureState: "none",
-                attachments: [],
-              },
-            ],
+            id: "fixture-attachment",
+            width: 300,
+            height: 100,
+            size: 200,
+            contentType: "image/webp",
+            context: {},
           },
+        });
+      if (route.request().method() === "POST") {
+        const { anchor, body, context } = route.request().postDataJSON();
+        savedThread = {
+          id: "aaaaaaaa-2222-4333-8444-555555555555",
+          anchor,
+          context,
+          comments: [
+            {
+              id: "fixture-comment",
+              body,
+              author: { id: "fixture", name: "Участник" },
+              createdAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 86400000).toISOString(),
+              canDelete: true,
+              captureState: "none",
+              attachments: [],
+            },
+          ],
+        };
+        return route.fulfill({
+          status: 201,
+          headers: siteCors,
+          json: savedThread,
         });
       }
       return route.fulfill({
         headers: siteCors,
-        json: { threads: [], nextCursor: null },
+        json: { threads: savedThread ? [savedThread] : [], nextCursor: null },
       });
     }
     const asset = path.startsWith("/assets/") ? path.slice(1) : "index.html";
@@ -142,6 +175,119 @@ test("сайт открывается сразу по ссылке с маршр
     0,
   );
   await expect(page).toHaveURL(origin + pagePath);
+});
+
+test("комментарий сохраняет маршрут и открывает блок после смены GET и раздела", async ({
+  page,
+  context,
+}) => {
+  await context.addInitScript(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      const pixels = this.getContext("2d").getImageData(
+        0,
+        0,
+        this.width,
+        this.height,
+      ).data;
+      let blue = 0;
+      for (let i = 0; i < pixels.length; i += 4)
+        if (pixels[i] === 49 && pixels[i + 1] === 91 && pixels[i + 2] === 223)
+          blue++;
+      document.documentElement.dataset.fixtureCapture = JSON.stringify({
+        width: this.width,
+        height: this.height,
+        blue,
+      });
+      return encode.apply(this, args);
+    };
+  });
+  await mockSite(context, false, true);
+  await page.goto(origin + pagePath);
+  const frame = page.frameLocator("iframe");
+  const widget = frame.locator("[data-review-widget]");
+  const heading = frame.getByRole("heading", { name: "Анализ крови" });
+  const body = "Уточнить заголовок во введении";
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget.getByRole("button", { name: /Выбрать блок/ }).click();
+  await heading.click();
+  await widget.getByRole("textbox", { name: "Комментарий" }).fill(body);
+  const submitted = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && request.url().endsWith("/threads"),
+  );
+  await widget.getByRole("button", { name: "Отправить" }).click();
+  const payload = (await submitted).postDataJSON();
+  expect(payload.context.sitePath).toBe("/guide?mode=demo#intro");
+  expect(payload.captureState).toBe("captured");
+  const image = JSON.parse(
+    await frame.locator("html").getAttribute("data-fixture-capture"),
+  );
+  expect(image.width).toBeLessThan(800);
+  expect(image.height).toBeLessThan(240);
+  expect(image.blue).toBeGreaterThan(100);
+  await expect(widget.getByText(body, { exact: true })).toBeVisible();
+  await page.goto(origin + `/sites/${siteId}/guide?mode=other#summary`);
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget.getByRole("button", { name: "Эта страница" }).click();
+  await widget.getByRole("button").filter({ hasText: body }).click();
+  await widget.getByRole("button", { name: "Показать блок" }).click();
+  await expect(page).toHaveURL(origin + pagePath);
+  await expectAligned(
+    widget.locator('[data-review-highlight="reveal"]'),
+    heading,
+  );
+});
+
+test("старый комментарий открывает скрытый раздел по его ссылке в меню", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, {
+    id: "aaaaaaaa-2222-4333-8444-555555555555",
+    context: {
+      surface: "site",
+      pageKey: "/guide",
+      pageTitle: "Введение",
+      url: origin + "/guide",
+      build: "v1",
+      locale: "ru",
+      viewport: { width: 1280, height: 900 },
+    },
+    anchor: {
+      key: '[data-review-id="test-card"] > h2',
+      selector: '[data-review-id="test-card"] > h2',
+      label: "<h2>",
+      x: 0.5,
+      y: 0.5,
+    },
+    comments: [
+      {
+        id: "legacy-comment",
+        body: "Комментарий без сохранённого маршрута",
+        author: { id: "fixture", name: "Участник" },
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        canDelete: true,
+        captureState: "none",
+        attachments: [],
+      },
+    ],
+  });
+  await page.goto(origin + `/sites/${siteId}/guide?mode=demo#summary`);
+  const frame = page.frameLocator("iframe");
+  const widget = frame.locator("[data-review-widget]");
+  await widget.getByRole("button", { name: /^Комментарии/ }).click();
+  await widget
+    .getByRole("button")
+    .filter({ hasText: "Комментарий без сохранённого маршрута" })
+    .click();
+  await widget.getByRole("button", { name: "Показать блок" }).click();
+  await expect(page).toHaveURL(origin + pagePath);
+  await expectAligned(
+    widget.locator('[data-review-highlight="reveal"]'),
+    frame.getByRole("heading", { name: "Анализ крови" }),
+  );
 });
 
 test("комментарий в sandbox привязан к вложенному элементу карточки", async ({

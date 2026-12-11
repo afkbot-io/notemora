@@ -293,12 +293,23 @@ textarea {
   overflow-wrap: anywhere;
   margin: 9px 0;
 }
-.message img {
-  width: 100%;
-  max-height: 230px;
+.snapshot {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+}
+.snapshot img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 120px;
   object-fit: contain;
   border: 1px solid #e5eaf2;
   border-radius: 7px;
+}
+.thread-route {
+  overflow-wrap: anywhere;
 }
 .message footer {
   display: flex;
