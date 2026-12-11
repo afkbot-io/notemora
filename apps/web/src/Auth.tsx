@@ -15,6 +15,24 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
   useEffect(() => {
     if (activating) history.replaceState(null, "", "/activate");
   }, [activating]);
+  const [keycloak, setKeycloak] = useState<boolean | null>(null);
+  const target = new URL(location.href);
+  const keycloakStatus = target.searchParams.get("keycloak");
+  target.searchParams.delete("keycloak");
+  const linking = !activating && keycloak && keycloakStatus === "link";
+  useEffect(() => {
+    if (activating) return;
+    const controller = new AbortController();
+    void request("/auth/keycloak", z.object({ enabled: z.boolean() }), {
+      signal: controller.signal,
+    })
+      .then(({ enabled }) => setKeycloak(enabled))
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError("Не удалось загрузить настройки входа");
+      });
+    return () => controller.abort();
+  }, [activating]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
@@ -31,10 +49,15 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
           method: "POST",
           body: activating
             ? { token: activation.current, password }
-            : { email: data.get("email"), password },
+            : {
+                email: data.get("email"),
+                password,
+                ...(linking && { linkKeycloak: true }),
+              },
         },
       );
       if (activating) history.replaceState(null, "", "/");
+      else if (keycloakStatus) history.replaceState(null, "", target);
       setCsrf(me.csrfToken);
       complete(me);
     } catch (error) {
@@ -50,55 +73,89 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
           <span className="brand-mark">n</span>Notemora
         </div>
         <h2>{activating ? "Активация" : "Вход"}</h2>
-        <form onSubmit={submit}>
-          {!activating && (
+        {linking && (
+          <p className="auth-help">
+            Введите email и пароль Notemora, чтобы связать существующий аккаунт
+            с Keycloak.
+          </p>
+        )}
+        {keycloakStatus === "failed" && !activating && (
+          <Notice>Не удалось войти через Keycloak. Попробуйте ещё раз.</Notice>
+        )}
+        {keycloakStatus === "denied" && !activating && (
+          <Notice>
+            Для этого аккаунта в Keycloak не выдан доступ к Notemora.
+          </Notice>
+        )}
+        {(activating || keycloak === false || linking) && (
+          <form onSubmit={submit}>
+            {!activating && (
+              <label>
+                Email
+                <input
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  required
+                  autoFocus
+                />
+              </label>
+            )}
             <label>
-              Email
+              {activating ? "Новый пароль" : "Пароль"}
               <input
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-                autoFocus
-              />
-            </label>
-          )}
-          <label>
-            {activating ? "Новый пароль" : "Пароль"}
-            <input
-              name="password"
-              type="password"
-              autoComplete={activating ? "new-password" : "current-password"}
-              required
-              minLength={activating ? 12 : 1}
-              maxLength={128}
-              autoFocus={activating}
-            />
-          </label>
-          {activating && (
-            <label>
-              Повторите пароль
-              <input
-                name="repeat"
+                name="password"
                 type="password"
-                autoComplete="new-password"
+                autoComplete={activating ? "new-password" : "current-password"}
                 required
-                minLength={12}
+                minLength={activating ? 12 : 1}
+                maxLength={128}
+                autoFocus={activating}
               />
             </label>
-          )}
-          {error && <Notice>{error}</Notice>}
-          <button
-            className="primary full"
-            disabled={busy || (activating && !activation.current)}
+            {activating && (
+              <label>
+                Повторите пароль
+                <input
+                  name="repeat"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  minLength={12}
+                />
+              </label>
+            )}
+            {error && <Notice>{error}</Notice>}
+            <button
+              className="primary full"
+              disabled={busy || (activating && !activation.current)}
+            >
+              {busy
+                ? "Подождите…"
+                : activating
+                  ? "Активировать и войти"
+                  : linking
+                    ? "Связать аккаунт и войти"
+                    : "Войти"}
+            </button>
+          </form>
+        )}
+        {!activating &&
+          keycloak === null &&
+          (error ? <Notice>{error}</Notice> : <p role="status">Загрузка…</p>)}
+        {keycloak && !activating && !linking && (
+          <a
+            className="action-link primary full"
+            href={
+              "/api/auth/keycloak/login?" +
+              new URLSearchParams({
+                returnTo: target.pathname + target.search + target.hash,
+              })
+            }
           >
-            {busy
-              ? "Подождите…"
-              : activating
-                ? "Активировать и войти"
-                : "Войти"}
-          </button>
-        </form>
+            Войти через Keycloak
+          </a>
+        )}
         {activating && <p className="auth-help">От 12 символов.</p>}
         {activating && !activation.current && (
           <Notice>Ссылка недействительна. Запросите новую.</Notice>

@@ -2,6 +2,7 @@
 
 import hashlib
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID
 
 from fastapi import (
@@ -18,17 +19,38 @@ from fastapi import (
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from .auth import Principal, authenticate, db_session, project_role, require_scope
-from .models import Attachment, Comment, PublishedSite, Thread, User, identifier
+from .auth import (
+    Principal,
+    authenticate,
+    cabinet,
+    db_session,
+    project_role,
+    require_project_team,
+    require_scope,
+)
+from .group_access import effective_role
+from .models import (
+    Attachment,
+    Comment,
+    Project,
+    PublishedSite,
+    ReviewNotification,
+    SiteReview,
+    Thread,
+    User,
+    identifier,
+)
 from .reviews import (
     add_message,
     attachment_json,
+    require_open_review,
     safe_context,
     thread_json,
     threads_json,
     visible_thread,
 )
-from .schemas import CaptureContext, CommentStatusUpdate, CreateThread, Reply
+from .roles import can_manage_project
+from .schemas import CaptureContext, CommentStatusUpdate, CreateThread, Reply, ThreadAssigneeUpdate
 from .storage import MAX_UPLOAD, normalize_image
 from .time import utcnow
 
@@ -61,6 +83,9 @@ def threads(
     search: str = Query(default="", max_length=200, pattern=r"^[^\x00]*$"),
     page_key: str | None = Query(default=None, alias="pageKey", max_length=300),
     site_id: UUID | None = Query(default=None, alias="siteId"),
+    review_id: UUID | None = Query(default=None, alias="reviewId"),
+    archived: bool = False,
+    assignee: UUID | Literal["me", "unassigned"] | None = None,
     cursor: UUID | None = None,
     principal: Principal = Depends(authenticate),
     db: Session = Depends(db_session),
@@ -85,6 +110,20 @@ def threads(
         query = query.where(Thread.page_key == page_key)
     if site_id:
         query = query.where(Thread.context["siteId"].as_string() == str(site_id))
+    closed_review = exists().where(
+        SiteReview.id == Thread.review_id, SiteReview.closed_at.is_not(None)
+    )
+    if principal.credential.kind == "widget":
+        query = query.where(~closed_review)
+    elif review_id:
+        query = query.where(Thread.review_id == str(review_id))
+    else:
+        query = query.where(closed_review if archived else ~closed_review)
+    if assignee == "unassigned":
+        query = query.where(Thread.assignee_id.is_(None))
+    elif assignee is not None:
+        user_id = principal.user.id if assignee == "me" else str(assignee)
+        query = query.where(Thread.assignee_id == user_id)
     if cursor:
         query = query.where(Thread.id > str(cursor))
     if search := search.strip():
@@ -141,6 +180,43 @@ def get_thread(
     return result
 
 
+@router.patch("/threads/{thread_id}/assignee")
+def set_assignee(
+    project_id: str,
+    thread_id: UUID,
+    body: ThreadAssigneeUpdate,
+    principal: Principal = Depends(cabinet),
+    db: Session = Depends(db_session),
+):
+    """Назначает активного члена команды из этого проекта или снимает назначение."""
+    db.get(Project, project_id, with_for_update=True)
+    role = project_role(db, principal, project_id)
+    require_project_team(role)
+    user_id = str(body.assignee_id) if body.assignee_id else None
+    if user_id is not None:
+        member_role = effective_role(db, project_id, user_id)
+        target = db.get(User, user_id, with_for_update=True, populate_existing=True)
+        if not can_manage_project(member_role or "") or not target or not target.active:
+            raise HTTPException(422, "Выберите активного члена команды проекта")
+    query = select(Thread).where(
+        Thread.id == str(thread_id),
+        Thread.project_id == project_id,
+        exists().where(Comment.thread_id == Thread.id, Comment.expires_at > utcnow()),
+    )
+    row = db.scalar(query)
+    if row is None:
+        raise HTTPException(404, "Обсуждение недоступно")
+    require_open_review(db, row.review_id)
+    row = db.scalar(query.with_for_update())
+    if row is None:
+        raise HTTPException(404, "Обсуждение недоступно")
+    if row.assignee_id != user_id and user_id and user_id != principal.user.id:
+        db.add(ReviewNotification(user_id=user_id, thread_id=row.id, kind="assigned"))
+    row.assignee_id = user_id
+    db.commit()
+    return thread_json(db, row, principal, role)
+
+
 @router.post("/threads", status_code=201)
 def create(
     project_id: str,
@@ -194,6 +270,14 @@ def set_comment_status(
     """Меняет отметку под блокировкой строки и не продлевает срок комментария."""
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:write")
+    require_project_team(role)
+    source = db.scalar(
+        select(Thread)
+        .join(Comment)
+        .where(Comment.id == comment_id, Thread.project_id == project_id, visible_thread(principal))
+    )
+    if source is not None:
+        require_open_review(db, source.review_id)
     comment = lock_comment(db, project_id, comment_id, principal)
     if body.mark == "fixed":
         if not body.checked:
@@ -222,7 +306,7 @@ def remove(
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:write")
     comment = lock_comment(db, project_id, comment_id, principal)
-    if comment.user_id != principal.user.id and role not in {"owner", "moderator"}:
+    if comment.user_id != principal.user.id and not can_manage_project(role):
         raise HTTPException(403, "Можно удалить только своё сообщение")
     for attachment in db.scalars(select(Attachment).where(Attachment.comment_id == comment.id)):
         attachment.state = "deleted"

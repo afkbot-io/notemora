@@ -90,7 +90,8 @@ Secret. По умолчанию credentials registry не требуются. Ch
 ## Аккаунты и данные
 
 `review-admin create-user` создаёт пользователя; `--admin` назначает администратора,
-`--project <UUID> --role member` добавляет в проект. `set-password` меняет пароль
+`--project <UUID> --role member` добавляет в проект членом команды.
+Используйте `guest` для гостя или `owner` для администратора проекта. `set-password` меняет пароль
 и отзывает прежние сессии, токены и приглашения. Для автоматизации есть `--password-stdin`.
 
 Сообщения живут 7 суток. API сразу скрывает истёкшие данные, фоновая задача удаляет
@@ -115,3 +116,41 @@ Authorization, cookies, пароли и одноразовые ссылки в �
 `PUT /api/v1/projects/{projectId}/sites/{siteId}/files`. Публикация ZIP
 через кабинет и REST требует 8 МиБ плюс служебные поля multipart. Проверьте
 подключение и публикацию тестового сайта через кабинет, MCP и REST.
+
+## Общий вход через Keycloak
+
+1. В существующем realm Gitmora добавьте клиент `notemora` типа OpenID Connect.
+   Включите **Client authentication** и **Standard flow**, выберите PKCE **S256**
+   и подпись ID token **RS256**. В **Valid redirect URIs** добавьте точный адрес
+   `${REVIEW_WEB_ORIGIN}/api/auth/keycloak/callback` с доменом кабинета.
+2. Откройте `<адрес realm>/.well-known/openid-configuration` и скопируйте
+   значение `issuer`. Заполните три переменные в приватном файле окружения.
+
+   ```ini
+   REVIEW_KEYCLOAK_ISSUER=https://gitmora.example.com/auth/realms/gitmora
+   REVIEW_KEYCLOAK_CLIENT_ID=notemora
+   REVIEW_KEYCLOAK_CLIENT_SECRET=<секрет из вкладки Credentials>
+   ```
+
+3. Примените миграции, перезапустите кабинет и проверьте
+   `GET /api/auth/keycloak` с ожидаемым ответом `{"enabled":true}`.
+   На экране входа появится «Войти через Keycloak». Исключите строку запроса
+   URL возврата из журналов прокси.
+
+При первом входе через Keycloak подтвердите пароль существующего аккаунта
+Notemora. Привязка использует точную пару issuer и subject из проверенного
+ID token. Проекты, роли и история остаются у исходного аккаунта. Прямой
+вход доступен и при недоступности Keycloak. Для отключения Keycloak уберите
+все три переменные из окружения приложения.
+
+Удалённый MCP продолжает использовать персональный токен Notemora. Создайте
+его в разделе «Доступ агенту» после входа и выберите нужные проекты и полномочия.
+[Настройка клиента в Keycloak](https://www.keycloak.org/docs/latest/server_admin/index.html)
+
+Чтобы ограничить вход через Keycloak, создайте роль `access` у клиента Notemora.
+Добавьте mapper типа **User Client Role** для этого клиента. Выберите имя
+claim `service_roles`, тип String и несколько значений. Включите добавление
+в ID token. Задайте `REVIEW_KEYCLOAK_ACCESS_ROLE=access` и выдавайте эту роль
+пользователю напрямую или через группу. У каждого сервиса свой клиент и роль.
+Проверка действует при новом входе через Keycloak. Состояние аккаунта и
+действующих сессий управляется в Notemora, в том числе для входа по паролю.

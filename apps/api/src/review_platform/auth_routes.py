@@ -23,7 +23,18 @@ from .auth import (
     secret,
     user_json,
 )
-from .models import AuthorizationCode, Credential, Invitation, LoginAttempt, ProjectOrigin, User
+from .group_access import effective_memberships
+from .keycloak_routes import link_after_password
+from .models import (
+    AuthorizationCode,
+    Credential,
+    Invitation,
+    LoginAttempt,
+    Project,
+    ProjectOrigin,
+    User,
+)
+from .roles import can_manage_project
 from .schemas import Activate, Authorize, Exchange, Login, TokenCreate
 from .time import utcnow
 
@@ -106,6 +117,8 @@ def login(body: Login, request: Request, response: Response, db: Session = Depen
         db.commit()
         raise HTTPException(401, "Неверный email или пароль")
     attempt.failures = 0
+    if body.link_keycloak:
+        link_after_password(request, response, db, user)
     return session_response(request, response, db, user)
 
 
@@ -262,6 +275,7 @@ def token_json(row: Credential) -> dict:
         "id": row.id,
         "name": row.name,
         "projectIds": row.project_ids,
+        "projectAccess": row.project_access,
         "scopes": row.scopes,
         "expiresAt": row.expires_at,
         "createdAt": row.created_at,
@@ -276,9 +290,34 @@ def create_token(
 ):
     """Показывает PAT один раз. Полномочия не превышают текущие права владельца."""
     projects = sorted({str(value) for value in body.project_ids})
-    for project_id in projects:
-        project_role(db, principal, project_id)
+    roles = []
+    if projects:
+        if principal.user.owner:
+            accessible = db.scalars(select(Project.id).where(Project.id.in_(projects))).all()
+            roles = ["owner"] * len(accessible)
+        else:
+            access = effective_memberships.c
+            roles = db.scalars(
+                select(access.role).where(
+                    access.user_id == principal.user.id, access.project_id.in_(projects)
+                )
+            ).all()
+        if len(roles) != len(projects):
+            raise HTTPException(404, "Проект недоступен")
     scopes = sorted(set(body.scopes))
+    if "sites:publish" in scopes:
+        if body.project_access == "all":
+            roles = (
+                ["owner"]
+                if principal.user.owner
+                else db.scalars(
+                    select(effective_memberships.c.role).where(
+                        effective_memberships.c.user_id == principal.user.id
+                    )
+                )
+            )
+        if not any(can_manage_project(role) for role in roles):
+            raise HTTPException(403, "Нужен доступ хотя бы к одному проекту с правом публикации")
     if "comments:write" in scopes and "comments:read" not in scopes:
         raise HTTPException(422, "Запись комментариев требует также разрешение чтения")
     raw = secret("rv_pat_")
@@ -288,6 +327,7 @@ def create_token(
         kind="pat",
         name=body.name,
         project_ids=projects,
+        project_access=body.project_access,
         scopes=scopes,
         expires_at=utcnow() + timedelta(days=body.expires_in_days),
     )

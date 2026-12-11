@@ -8,10 +8,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -72,8 +74,51 @@ class Membership(Base):
     role: Mapped[str] = mapped_column(String(20), default="member")
 
 
+class ParticipantGroup(Base):
+    __tablename__ = "participant_groups"
+    __table_args__ = (UniqueConstraint("owner_id", "normalized_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(120))
+    normalized_name: Mapped[str] = mapped_column(String(360))
+
+
+class GroupMember(Base):
+    __tablename__ = "participant_group_members"
+    __table_args__ = (CheckConstraint("role IN ('guest', 'member')"),)
+
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("participant_groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20))
+
+
+class ProjectGroup(Base):
+    __tablename__ = "project_group_access"
+    __table_args__ = (CheckConstraint("role IN ('guest', 'member')"),)
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("participant_groups.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20))
+
+
 class Credential(Base):
     __tablename__ = "credentials"
+    __table_args__ = (
+        CheckConstraint(
+            "project_access = 'selected' OR "
+            "(project_access = 'all' AND kind = 'pat' AND project_ids = '[]'::jsonb)",
+            name="ck_credentials_project_access",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     digest: Mapped[str] = mapped_column(String(64), unique=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -81,9 +126,11 @@ class Credential(Base):
     name: Mapped[str] = mapped_column(String(100), default="")
     csrf: Mapped[str] = mapped_column(String(100), default="")
     project_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    project_access: Mapped[str] = mapped_column(String(8), server_default="selected")
     scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
     origin: Mapped[str] = mapped_column(String(400), default="")
     site_id: Mapped[str | None] = mapped_column(String(36))
+    site_version: Mapped[int | None] = mapped_column(Integer)
     parent_id: Mapped[str | None] = mapped_column(
         ForeignKey("credentials.id", ondelete="CASCADE"), nullable=True
     )
@@ -105,6 +152,27 @@ class AuthorizationCode(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class KeycloakBinding(Base):
+    __tablename__ = "keycloak_bindings"
+    __table_args__ = (UniqueConstraint("issuer", "user_id"),)
+    issuer: Mapped[str] = mapped_column(Text, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+
+
+class KeycloakFlow(Base):
+    __tablename__ = "keycloak_flows"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    browser: Mapped[str] = mapped_column(String(64))
+    policy: Mapped[str] = mapped_column(String(64))
+    phase: Mapped[str] = mapped_column(String(8))
+    target: Mapped[str] = mapped_column(Text)
+    nonce: Mapped[str] = mapped_column(String(64), default="")
+    verifier: Mapped[str] = mapped_column(String(64), default="")
+    subject: Mapped[str | None] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class LoginAttempt(Base):
     __tablename__ = "login_attempts"
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -123,6 +191,26 @@ class PublishedSite(Base):
     spa: Mapped[bool] = mapped_column(Boolean)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class SiteReview(Base):
+    __tablename__ = "site_reviews"
+    __table_args__ = (
+        Index(
+            "ix_site_reviews_active",
+            "site_id",
+            unique=True,
+            postgresql_where=text("closed_at IS NULL"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    site_id: Mapped[str] = mapped_column(
+        ForeignKey("published_sites.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(160))
+    started_version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PublishedSiteFile(Base):
@@ -155,8 +243,14 @@ class Thread(Base):
     surface: Mapped[str] = mapped_column(String(20))
     page_key: Mapped[str] = mapped_column(String(300))
     anchor_digest: Mapped[str] = mapped_column(String(64))
+    review_id: Mapped[str | None] = mapped_column(
+        ForeignKey("site_reviews.id", ondelete="SET NULL"), index=True
+    )
     context: Mapped[dict] = mapped_column(JSONB)
     anchor: Mapped[dict] = mapped_column(JSONB)
+    assignee_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -169,6 +263,7 @@ class Comment(Base):
     thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     body: Mapped[str] = mapped_column(Text)
+    site_version: Mapped[int | None] = mapped_column(Integer)
     # Связь переживает удаление родителя: у ответа собственный срок хранения.
     parent_comment_id: Mapped[str | None] = mapped_column(String(36))
     status: Mapped[str] = mapped_column(String(20), server_default="open")
@@ -177,11 +272,25 @@ class Comment(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class ReviewNotification(Base):
+    __tablename__ = "review_notifications"
+    __table_args__ = (Index("ix_review_notifications_user_created", "user_id", "created_at", "id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
+    comment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("comments.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Attachment(Base):
     __tablename__ = "attachments"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
-    project_id: Mapped[str] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    project_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), index=True
     )
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     comment_id: Mapped[str | None] = mapped_column(

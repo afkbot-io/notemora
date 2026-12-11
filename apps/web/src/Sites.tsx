@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod";
-import { date, message, request, siteSchema } from "./api";
+import { canManageProject, date, message, request, siteSchema } from "./api";
 import type { Project, Site } from "./api";
 import { Empty, Modal, Notice } from "./ui";
 
@@ -122,7 +122,12 @@ export function Sites({
     }
   }
 
-  if (!project) return <Empty title="Нет проектов" />;
+  if (!project)
+    return (
+      <Empty title="Нет доступных проектов">
+        Здесь появятся сайты проектов, к которым у вас есть доступ.
+      </Empty>
+    );
 
   return (
     <>
@@ -130,6 +135,7 @@ export function Sites({
         <label>
           Проект
           <select
+            aria-label="Проект"
             value={projectId}
             onChange={(event) => {
               setPicked(event.target.value);
@@ -152,7 +158,7 @@ export function Sites({
             onChange={(event) => setSearch(event.target.value)}
           />
         </label>
-        {project.role === "owner" && (
+        {canManageProject(project.role) && (
           <button
             className="primary"
             disabled={!rows}
@@ -212,7 +218,7 @@ export function Sites({
                   </button>
                 )}
                 <button onClick={() => discuss(site)}>Обсуждения</button>
-                {project.role === "owner" && (
+                {canManageProject(project.role) && (
                   <>
                     <button
                       onClick={() => {

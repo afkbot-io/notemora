@@ -3,13 +3,17 @@ import type { FormEvent } from "react";
 import { z } from "zod";
 import {
   attachmentSchema,
+  canManageProject,
   date,
   message,
+  projectMemberSchema,
   request,
   siteSchema,
   threadSchema,
 } from "./api";
-import type { CommentMark, Project, Site, Thread } from "./api";
+import type { CommentMark, Project, ProjectMember, Site, Thread } from "./api";
+import { SiteReviews } from "./SiteReviews";
+import { sourceName, ThreadGroups } from "./ThreadGroups";
 import { Empty, Notice } from "./ui";
 
 /** Ссылка Storybook восстанавливает только безопасный id истории, без исходных query-параметров. */
@@ -36,9 +40,13 @@ function sourceLink(thread: Thread) {
 export function Screenshot({
   projectId,
   id,
+  width,
+  height,
 }: {
   projectId: string;
   id: string;
+  width: number;
+  height: number;
 }) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
@@ -71,7 +79,14 @@ export function Screenshot({
     <Notice>{error}</Notice>
   ) : src ? (
     <a href={src} target="_blank" rel="noreferrer" className="screenshot">
-      <img src={src} alt="Прикреплённый снимок интерфейса" />
+      <img
+        src={src}
+        alt="Прикреплённый снимок интерфейса"
+        width={width}
+        height={height}
+        loading="lazy"
+        decoding="async"
+      />
     </a>
   ) : (
     <p className="muted" role="status">
@@ -89,27 +104,55 @@ export function Discussions({
   openProjects: () => void;
   initialSite?: Site;
 }) {
-  const [projectId, setProjectId] = useState(initialSite?.projectId ?? "");
-  const [surface, setSurface] = useState(initialSite ? "site" : "");
-  const [siteId, setSiteId] = useState(initialSite?.id ?? "");
+  const [filters] = useState(() => new URLSearchParams(location.search));
+  const [projectId, setProjectId] = useState(
+    initialSite?.projectId ?? filters.get("project") ?? "",
+  );
+  const [surface, setSurface] = useState(
+    initialSite || z.uuid().safeParse(filters.get("review")).success
+      ? "site"
+      : (z.enum(["app", "storybook", "site"]).safeParse(filters.get("source"))
+          .data ?? ""),
+  );
+  const [siteId, setSiteId] = useState(
+    initialSite?.id ?? z.uuid().safeParse(filters.get("site")).data ?? "",
+  );
+  const [reviewId, setReviewId] = useState(
+    z.uuid().safeParse(filters.get("review")).data ?? "",
+  );
   const [siteRows, setSiteRows] = useState<Site[]>(
     initialSite ? [initialSite] : [],
   );
   const [siteError, setSiteError] = useState("");
   const [search, setSearch] = useState("");
+  const [assignee, setAssignee] = useState(
+    z
+      .union([z.uuid(), z.literal("me"), z.literal("unassigned")])
+      .safeParse(filters.get("assignee")).data ?? "",
+  );
+  const [roster, setRoster] = useState<{
+    projectId: string;
+    members: ProjectMember[];
+  }>();
+  const [rosterError, setRosterError] = useState("");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const pagesLoaded = useRef(1);
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(
+    z.uuid().safeParse(filters.get("thread")).data ?? "",
+  );
+  const initialThread = useRef(selected);
+  const [archived, setArchived] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [pending, setPending] = useState<"reply" | "mark" | "remove" | null>(
-    null,
-  );
+  const [pending, setPending] = useState<
+    "reply" | "mark" | "remove" | "assign" | null
+  >(null);
   const busy = pending !== null;
   const [confirm, setConfirm] = useState("");
   const [replyTarget, setReplyTarget] = useState("");
   const replyInput = useRef<HTMLTextAreaElement>(null);
+  const detailTitle = useRef<HTMLHeadingElement>(null);
   const drafts = useRef(
     new Map<
       string,
@@ -130,8 +173,55 @@ export function Discussions({
   const actualId = projects.some((p) => p.id === projectId)
     ? projectId
     : (projects[0]?.id ?? "");
+  const role = projects.find((project) => project.id === actualId)?.role;
+  const canAssign = role !== undefined && canManageProject(role);
+  const candidates = roster?.projectId === actualId ? roster.members : [];
   useEffect(() => {
-    if (!actualId || surface !== "site") return;
+    if (!actualId || location.pathname !== "/") return;
+    const url = new URL(location.href);
+    const current = url.href;
+    const values = {
+      project: projectId === actualId ? projectId : "",
+      source: surface,
+      site: surface === "site" ? siteId : "",
+      review: surface === "site" ? reviewId : "",
+      assignee: canAssign ? assignee : "",
+    };
+    for (const [key, value] of Object.entries(values)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    if (url.href !== current) history.replaceState(history.state, "", url);
+  }, [actualId, projectId, surface, siteId, reviewId, canAssign, assignee]);
+  useEffect(() => {
+    if (!actualId || !canAssign) return;
+    const controller = new AbortController();
+    setRosterError("");
+    void request(
+      `/projects/${actualId}/members`,
+      z.array(projectMemberSchema),
+      {
+        signal: controller.signal,
+      },
+    )
+      .then((members) => {
+        if (!controller.signal.aborted)
+          setRoster({
+            projectId: actualId,
+            members: members.filter(
+              (member) =>
+                member.active &&
+                canManageProject(member.effectiveRole ?? member.role),
+            ),
+          });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setRosterError(message(error));
+      });
+    return () => controller.abort();
+  }, [actualId, canAssign]);
+  useEffect(() => {
+    if (!actualId) return;
     const controller = new AbortController();
     void request(
       `/v1/projects/${actualId}/sites?include_expired=true`,
@@ -150,18 +240,12 @@ export function Discussions({
         if (!controller.signal.aborted) setSiteError(message(error));
       });
     return () => controller.abort();
-  }, [actualId, surface]);
-  const sourceName = (value: Thread) => {
-    if (value.context.surface === "storybook") return "Storybook";
-    if (value.context.surface === "site")
-      return (
-        siteRows.find((site) => site.id === value.context.siteId)?.name ??
-        value.context.siteName ??
-        "Сайт"
-      );
-    return "Приложение";
-  };
+  }, [actualId]);
+  const sitesById = new Map(siteRows.map((site) => [site.id, site]));
   const thread = threads.find((value) => value.id === selected);
+  const linkedSite = thread?.context.siteId
+    ? sitesById.get(thread.context.siteId)
+    : undefined;
   const comments = thread?.comments ?? [];
   const replyTo = comments.find((comment) => comment.id === replyTarget);
   const key = `${actualId}:${selected}:${replyTo?.id ?? ""}`;
@@ -205,6 +289,9 @@ export function Discussions({
           const query = new URLSearchParams({ search });
           if (surface) query.set("surface", surface);
           if (surface === "site" && siteId) query.set("siteId", siteId);
+          if (reviewId) query.set("reviewId", reviewId);
+          else if (archived) query.set("archived", "true");
+          if (assignee && canAssign) query.set("assignee", assignee);
           if (cursor) query.set("cursor", cursor);
           const data = await request(
             `/v1/projects/${actualId}/threads?${query}`,
@@ -218,10 +305,31 @@ export function Discussions({
           cursor = data.nextCursor;
           count++;
         } while (cursor && count < wanted);
+        const deepLink = initialThread.current;
+        let linkError = "";
+        if (
+          deepLink &&
+          !appendCursor &&
+          projectId === actualId &&
+          !loaded.some((thread) => thread.id === deepLink)
+        ) {
+          try {
+            const item = await request(
+              `/v1/projects/${actualId}/threads/${deepLink}`,
+              threadSchema,
+              { signal },
+            );
+            if (!reviewId || item.reviewId === reviewId) loaded.unshift(item);
+          } catch (error) {
+            linkError = message(error);
+          }
+        }
         if (sequence === latestRequest.current && !signal?.aborted) {
-          setThreads((previous) =>
-            appendCursor ? [...previous, ...loaded] : loaded,
-          );
+          setThreads((previous) => {
+            if (!appendCursor) return loaded;
+            const shown = new Set(previous.map(({ id }) => id));
+            return [...previous, ...loaded.filter(({ id }) => !shown.has(id))];
+          });
           setNextCursor(cursor);
           pagesLoaded.current = appendCursor ? pagesLoaded.current + 1 : count;
           if (!appendCursor)
@@ -230,7 +338,7 @@ export function Discussions({
                 ? value
                 : (loaded[0]?.id ?? ""),
             );
-          setError("");
+          setError(linkError);
         }
       } catch (error) {
         if (!signal?.aborted && sequence === latestRequest.current)
@@ -240,7 +348,17 @@ export function Discussions({
           setLoading(false);
       }
     },
-    [actualId, search, surface, siteId],
+    [
+      actualId,
+      projectId,
+      search,
+      surface,
+      siteId,
+      reviewId,
+      archived,
+      assignee,
+      canAssign,
+    ],
   );
   useEffect(() => {
     const controller = new AbortController();
@@ -361,6 +479,40 @@ export function Discussions({
       setPending(null);
     }
   }
+  async function assign(userId: string) {
+    if (!thread || busy) return;
+    setPending("assign");
+    setError("");
+    ++latestRequest.current;
+    setLoading(false);
+    try {
+      const current = await request(
+        `/v1/projects/${actualId}/threads/${thread.id}/assignee`,
+        threadSchema,
+        {
+          method: "PATCH",
+          body: { assigneeId: userId || null },
+        },
+      );
+      if (assignee) await load();
+      else
+        setThreads((values) =>
+          values.map((value) => (value.id === current.id ? current : value)),
+        );
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setPending(null);
+    }
+  }
+  function clearLinkedThread() {
+    if (!initialThread.current) return;
+    initialThread.current = "";
+    const url = new URL(location.href);
+    url.searchParams.delete("thread");
+    history.replaceState(history.state, "", url);
+  }
+
   if (!projects.length)
     return (
       <Empty title="Нет проектов">
@@ -379,9 +531,13 @@ export function Discussions({
           id="project-filter"
           value={actualId}
           onChange={(event) => {
+            clearLinkedThread();
             setProjectId(event.target.value);
             setSiteId("");
+            setReviewId("");
+            setArchived(false);
             setSiteRows([]);
+            setAssignee("");
             setSelected("");
             setReplyTarget("");
           }}
@@ -400,7 +556,12 @@ export function Discussions({
           id="surface-filter"
           disabled={busy}
           value={surface}
-          onChange={(event) => setSurface(event.target.value)}
+          onChange={(event) => {
+            clearLinkedThread();
+            setSurface(event.target.value);
+            setReviewId("");
+            setArchived(false);
+          }}
         >
           <option value="">Все источники</option>
           <option value="app">Приложение</option>
@@ -412,13 +573,37 @@ export function Discussions({
             aria-label="Сайт"
             value={siteId}
             disabled={busy}
-            onChange={(event) => setSiteId(event.target.value)}
+            onChange={(event) => {
+              clearLinkedThread();
+              setSiteId(event.target.value);
+              setReviewId("");
+            }}
           >
             <option value="">Все сайты</option>
             {siteRows.map((site) => (
               <option key={site.id} value={site.id}>
                 {site.name}
                 {site.url ? "" : " (ссылка закрыта)"}
+              </option>
+            ))}
+          </select>
+        )}
+        {canAssign && (
+          <select
+            aria-label="Фильтр по ответственному"
+            value={assignee}
+            disabled={busy}
+            onChange={(event) => {
+              clearLinkedThread();
+              setAssignee(event.target.value);
+            }}
+          >
+            <option value="">Все ответственные</option>
+            <option value="me">Назначено мне</option>
+            <option value="unassigned">Без ответственного</option>
+            {candidates.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
               </option>
             ))}
           </select>
@@ -430,12 +615,31 @@ export function Discussions({
           maxLength={200}
           placeholder="Текст, автор или страница"
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => {
+            clearLinkedThread();
+            setSearch(event.target.value);
+          }}
         />
         <button disabled={loading || busy} onClick={() => void load()}>
           {loading ? "Загрузка…" : "Обновить"}
         </button>
       </div>
+      {surface === "site" && (
+        <SiteReviews
+          key={actualId + ":" + siteId}
+          projectId={actualId}
+          siteId={siteId}
+          reviewId={reviewId}
+          canManage={canAssign}
+          select={(id) => {
+            clearLinkedThread();
+            setReviewId(id);
+          }}
+          archived={archived}
+          setArchived={setArchived}
+          refresh={() => load()}
+        />
+      )}
       {error && <Notice>{error}</Notice>}
       {surface === "site" && siteError && <Notice>{siteError}</Notice>}
       <div
@@ -445,33 +649,25 @@ export function Discussions({
       >
         <section className="thread-list" aria-label="Обсуждения">
           {threads.length ? (
-            threads.map((value) => (
-              <button
-                key={value.id}
-                className={
-                  value.id === selected ? "thread-row selected" : "thread-row"
-                }
-                disabled={busy}
-                onClick={() => {
-                  setSelected(value.id);
-                  setReplyTarget("");
-                }}
-              >
-                <div className="thread-row-top">
-                  <span className="badge">{sourceName(value)}</span>
-                  <span>{value.comments.length}</span>
-                </div>
-                <strong>{value.context.pageTitle}</strong>
-                <p>{value.comments[0]?.body}</p>
-                <span className="muted small">{value.anchor.label}</span>
-              </button>
-            ))
+            <ThreadGroups
+              threads={threads}
+              sites={sitesById}
+              selected={selected}
+              busy={busy}
+              select={(id) => {
+                if (id !== selected) clearLinkedThread();
+                setSelected(id);
+                setReplyTarget("");
+                if (matchMedia("(max-width: 800px)").matches)
+                  requestAnimationFrame(() => detailTitle.current?.focus());
+              }}
+            />
           ) : (
             <Empty
               title={
                 loading
                   ? "Загрузка…"
-                  : search
+                  : search || assignee || surface
                     ? "Ничего не найдено"
                     : "Нет обсуждений"
               }
@@ -491,13 +687,63 @@ export function Discussions({
           {thread ? (
             <>
               <header className="detail-header">
-                <span className="badge">{sourceName(thread)}</span>
-                <h2>{thread.context.pageTitle}</h2>
-                <p>{thread.anchor.label}</p>
-                <code>{thread.anchor.selector}</code>
+                <p className="thread-location">
+                  {sourceName(thread, sitesById)} / {thread.context.pageTitle}
+                </p>
+                <h2 ref={detailTitle} tabIndex={-1}>
+                  {thread.anchor.label}
+                </h2>
+                {canAssign &&
+                !thread.reviewClosed &&
+                roster?.projectId === actualId ? (
+                  <div className="thread-assignee">
+                    <label htmlFor="thread-assignee">Ответственный</label>
+                    <select
+                      id="thread-assignee"
+                      value={thread.assignee?.id ?? ""}
+                      disabled={busy}
+                      onChange={(event) => void assign(event.target.value)}
+                    >
+                      <option value="">Без ответственного</option>
+                      {thread.assignee &&
+                        !candidates.some(
+                          ({ id }) => id === thread.assignee?.id,
+                        ) && (
+                          <option value={thread.assignee.id} disabled>
+                            {thread.assignee.name}
+                          </option>
+                        )}
+                      {candidates.map((person) => (
+                        <option key={person.id} value={person.id}>
+                          {person.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  thread.assignee && (
+                    <p className="thread-location">
+                      Ответственный · {thread.assignee.name}
+                    </p>
+                  )
+                )}
+                {canAssign && rosterError && <Notice>{rosterError}</Notice>}
                 <div className="detail-meta">
-                  <span>Сборка: {thread.context.build || "Не указана"}</span>
-                  {thread.context.url && (
+                  {thread.reviewId && thread.reviewId !== reviewId && (
+                    <button
+                      className="text-button"
+                      onClick={() => {
+                        setSurface("site");
+                        setReviewId(thread.reviewId ?? "");
+                      }}
+                    >
+                      Открыть проверку
+                    </button>
+                  )}
+                  {thread.context.build && (
+                    <span>Сборка {thread.context.build}</span>
+                  )}
+                  {thread.context.url && linkedSite?.url !== null && (
                     <a
                       href={sourceLink(thread)}
                       target="_blank"
@@ -507,6 +753,10 @@ export function Discussions({
                     </a>
                   )}
                 </div>
+                <details className="thread-anchor">
+                  <summary>Привязка элемента</summary>
+                  <code>{thread.anchor.selector}</code>
+                </details>
               </header>
               <div className="messages">
                 {orderedComments.map((comment) => (
@@ -520,6 +770,11 @@ export function Discussions({
                   >
                     <header>
                       <strong>{comment.author.name}</strong>
+                      {comment.siteVersion && (
+                        <span className="muted small">
+                          Версия {comment.siteVersion}
+                        </span>
+                      )}
                       <time dateTime={comment.createdAt}>
                         {date(comment.createdAt)}
                       </time>
@@ -530,15 +785,16 @@ export function Discussions({
                         key={item.id}
                         projectId={actualId}
                         id={item.id}
+                        width={item.width}
+                        height={item.height}
                       />
                     ))}
-                    {!comment.attachments.length && (
-                      <span className="muted small">
-                        {comment.captureState === "failed"
-                          ? "Автоматический снимок не получен"
-                          : "Без нового снимка"}
-                      </span>
-                    )}
+                    {!comment.attachments.length &&
+                      comment.captureState === "failed" && (
+                        <span className="muted small">
+                          Автоматический снимок не получен
+                        </span>
+                      )}
                     <div className="comment-actions">
                       {(
                         [
@@ -553,6 +809,16 @@ export function Discussions({
                           mark === "fixed"
                             ? fixed
                             : comment.status === "confirmed";
+                        if (
+                          thread.reviewClosed ||
+                          comment.canSetStatus === false
+                        ) {
+                          return comment.status === mark ? (
+                            <span className="badge" key={mark}>
+                              {label}
+                            </span>
+                          ) : null;
+                        }
                         return (
                           <button
                             key={mark}
@@ -574,7 +840,7 @@ export function Discussions({
                           </button>
                         );
                       })}
-                      {!comment.parentCommentId && (
+                      {!thread.reviewClosed && !comment.parentCommentId && (
                         <button
                           className="text-button"
                           disabled={busy}
@@ -618,59 +884,61 @@ export function Discussions({
                   </article>
                 ))}
               </div>
-              <form
-                className="reply-form"
-                onSubmit={(event) => void reply(event)}
-              >
-                <div className="inline-actions">
-                  <label htmlFor="reply-body">
-                    {replyTo
-                      ? `Ответ на комментарий · ${replyTo.author.name}`
-                      : "Ответить в обсуждении"}
-                  </label>
-                  {replyTo && (
-                    <button
-                      type="button"
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() => {
-                        setReplyTarget("");
-                        replyInput.current?.focus();
-                      }}
-                    >
-                      Отменить ответ
-                    </button>
-                  )}
-                </div>
-                {replyTo && <p className="reply-quote">{replyTo.body}</p>}
-                <textarea
-                  ref={replyInput}
-                  id="reply-body"
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  maxLength={4000}
-                  rows={3}
-                  placeholder="Ответ"
-                  required
-                  disabled={busy}
-                />
-                <label className="file-label">
-                  Добавить снимок
-                  <input
-                    key={key}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
+              {!thread.reviewClosed && (
+                <form
+                  className="reply-form"
+                  onSubmit={(event) => void reply(event)}
+                >
+                  <div className="inline-actions">
+                    <label htmlFor="reply-body">
+                      {replyTo
+                        ? `Ответ на комментарий · ${replyTo.author.name}`
+                        : "Ответить в обсуждении"}
+                    </label>
+                    {replyTo && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() => {
+                          setReplyTarget("");
+                          replyInput.current?.focus();
+                        }}
+                      >
+                        Отменить ответ
+                      </button>
+                    )}
+                  </div>
+                  {replyTo && <p className="reply-quote">{replyTo.body}</p>}
+                  <textarea
+                    ref={replyInput}
+                    id="reply-body"
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    maxLength={4000}
+                    rows={3}
+                    placeholder="Ответ"
+                    required
                     disabled={busy}
-                    onChange={(event) =>
-                      setFile(event.target.files?.[0] ?? null)
-                    }
                   />
-                </label>
-                {file && <span className="small muted">{file.name}</span>}
-                <button className="primary" disabled={busy || !draft.trim()}>
-                  {pending === "reply" ? "Отправка…" : "Отправить ответ"}
-                </button>
-              </form>
+                  <label className="file-label">
+                    Добавить снимок
+                    <input
+                      key={key}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={busy}
+                      onChange={(event) =>
+                        setFile(event.target.files?.[0] ?? null)
+                      }
+                    />
+                  </label>
+                  {file && <span className="small muted">{file.name}</span>}
+                  <button className="primary" disabled={busy || !draft.trim()}>
+                    {pending === "reply" ? "Отправка…" : "Отправить ответ"}
+                  </button>
+                </form>
+              )}
             </>
           ) : threads.length ? (
             <Empty title="Выберите обсуждение" />

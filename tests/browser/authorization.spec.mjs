@@ -65,3 +65,24 @@ test("rejects an authorization callback without a matching attempt", async ({
   await expect(page).toHaveURL(pageUrl);
   expect(exchanges).toHaveLength(0);
 });
+
+test("показывает один способ входа и сохраняет возврат к виджету", async ({
+  page,
+  context,
+}) => {
+  const { panel } = await openWidget(page, context, {
+    signIn: false,
+    cabinet: true,
+    keycloakEnabled: true,
+  });
+  await panel.getByRole("button", { name: "Войти", exact: true }).click();
+  const link = page.getByRole("link", { name: "Войти через Keycloak" });
+  await expect(link).toBeVisible();
+  await expect(page.getByLabel("Пароль", { exact: true })).toHaveCount(0);
+  const target = new URL(page.url());
+  const url = new URL(await link.getAttribute("href"), service);
+  expect(url.pathname).toBe("/api/auth/keycloak/login");
+  expect(url.searchParams.get("returnTo")).toBe(
+    target.pathname + target.search + target.hash,
+  );
+});

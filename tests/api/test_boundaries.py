@@ -26,8 +26,8 @@ from sqlalchemy.orm import Session
 from .conftest import new_comment
 
 
-def test_membership_owner_checks_and_cross_project_attachments(api, project):
-    """Обычный участник не читает чужие проекты, не модерирует и не управляет доступами."""
+def test_guest_cannot_manage_access_or_read_other_projects(api, project):
+    """Гость читает обсуждения своего проекта и не получает права команды."""
     owner, app = api
     other = owner.post("/api/projects", json={"name": "Закрытый", "origins": []}).json()
     invitation = owner.post(
@@ -35,7 +35,7 @@ def test_membership_owner_checks_and_cross_project_attachments(api, project):
     ).json()
     owner.post(
         f"/api/projects/{project['id']}/members",
-        json={"email": invitation["email"], "role": "member"},
+        json={"email": invitation["email"], "role": "guest"},
     )
     path = f"/api/v1/projects/{project['id']}"
     thread = owner.post(path + "/threads", json=new_comment()).json()

@@ -25,6 +25,10 @@ services:
       REVIEW_ENVIRONMENT: development
       REVIEW_COOKIE_SECURE: "false"
       REVIEW_STORAGE_DIR: /app/.local/attachments
+      REVIEW_KEYCLOAK_ISSUER: ${REVIEW_KEYCLOAK_ISSUER:-}
+      REVIEW_KEYCLOAK_CLIENT_ID: ${REVIEW_KEYCLOAK_CLIENT_ID:-}
+      REVIEW_KEYCLOAK_CLIENT_SECRET: ${REVIEW_KEYCLOAK_CLIENT_SECRET:-}
+      REVIEW_KEYCLOAK_ACCESS_ROLE: ${REVIEW_KEYCLOAK_ACCESS_ROLE:-}
     depends_on:
       db:
         condition: service_healthy

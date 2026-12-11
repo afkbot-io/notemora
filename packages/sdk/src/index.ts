@@ -912,6 +912,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
               ["fixed", "Исправлено"],
               ["confirmed", "Подтверждено"],
             ] as const) {
+              if (comment.canSetStatus === false) {
+                if (comment.status === mark)
+                  actions.append(element("span", label, "muted"));
+                continue;
+              }
               const fixed =
                 comment.status === "fixed" || comment.status === "confirmed";
               const pressed =

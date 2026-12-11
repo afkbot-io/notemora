@@ -53,6 +53,140 @@ test.beforeEach(async ({ context }) => {
   });
 });
 
+test("администратор удаляет проект после подтверждения", async ({ page }) => {
+  let deleted = false;
+  await page.route(`${origin}/api/projects`, (route) =>
+    route.fulfill({ json: deleted ? [] : [project] }),
+  );
+  await page.route(`${origin}/api/projects/${projectId}`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    deleted = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(`${origin}/projects`);
+  const card = page.getByRole("article").filter({ hasText: project.name });
+  await card.getByRole("button", { name: "Настроить" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Удалить проект" })
+    .click();
+  const confirm = page.getByRole("dialog", { name: "Удалить проект" });
+  await expect(confirm.getByText(/сайты и обсуждения/)).toBeVisible();
+  expect(deleted).toBe(false);
+  await confirm.getByRole("button", { name: "Удалить проект" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Нет проектов" }),
+  ).toBeVisible();
+  expect(deleted).toBe(true);
+});
+
+test("обсуждения сгруппированы по сайтам и фильтруются по ответственному", async ({
+  page,
+}) => {
+  const alex = {
+    id: "7b9d1c04-28ce-4a96-bc20-91829f679a04",
+    name: "Алексей",
+    email: "alex@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+    role: "member",
+  };
+  const stamp = "2026-12-10T09:00:00Z";
+  const makeThread = (id, siteName, label) => ({
+    id,
+    context: {
+      surface: "site",
+      siteId: "site-" + id,
+      siteName,
+      pageTitle: "Главная",
+      pageKey: "/",
+      build: "v1",
+    },
+    anchor: { label, selector: "main" },
+    assignee: null,
+    comments: [
+      {
+        id: "comment-" + id,
+        body: "Комментарий · " + label,
+        author: { id: alex.id, name: alex.name },
+        createdAt: stamp,
+        expiresAt: stamp,
+        canDelete: true,
+        captureState: "none",
+        attachments: [],
+      },
+    ],
+  });
+  const first = makeThread("first", "Прототип корзины", "Цена");
+  const second = makeThread("second", "Прототип каталога", "Карточка");
+  const prefix = `${origin}/api/v1/projects/${projectId}/threads`;
+  await page.route(`${origin}/api/projects/${projectId}/members`, (route) =>
+    route.fulfill({ json: [alex] }),
+  );
+  await page.route(`${prefix}?**`, (route) => {
+    const filter = new URL(route.request().url()).searchParams.get("assignee");
+    return route.fulfill({
+      json: {
+        threads: filter
+          ? [first, second].filter(({ assignee }) =>
+              filter === "unassigned" ? !assignee : assignee?.id === filter,
+            )
+          : [first, second],
+        nextCursor: null,
+      },
+    });
+  });
+  await page.route(`${prefix}/first/assignee`, (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    expect(route.request().postDataJSON()).toEqual({ assigneeId: alex.id });
+    first.assignee = { id: alex.id, name: alex.name };
+    return route.fulfill({ json: first });
+  });
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.goto(origin);
+  const list = page.getByRole("region", { name: "Обсуждения", exact: true });
+  await expect(
+    list.getByRole("heading", { name: "Прототип корзины" }),
+  ).toBeVisible();
+  await expect(
+    list.getByRole("heading", { name: "Прототип каталога" }),
+  ).toBeVisible();
+  await list.getByRole("button", { name: /Цена/ }).click();
+  await page
+    .getByRole("combobox", { name: "Ответственный", exact: true })
+    .selectOption(alex.id);
+  await expect(
+    list.getByRole("button", { name: /Цена.*Алексей/ }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Фильтр по ответственному" })
+    .selectOption(alex.id);
+  await expect(page).toHaveURL(new RegExp(`assignee=${alex.id}`));
+  await page.reload();
+  await expect(
+    page.getByRole("combobox", { name: "Фильтр по ответственному" }),
+  ).toHaveValue(alex.id);
+  await expect(
+    list.getByRole("heading", { name: "Прототип каталога" }),
+  ).toHaveCount(0);
+  await expect(
+    list.getByRole("heading", { name: "Прототип корзины" }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Фильтр по ответственному" })
+    .selectOption("unassigned");
+  await expect(
+    list.getByRole("heading", { name: "Прототип корзины" }),
+  ).toHaveCount(0);
+  await expect(
+    list.getByRole("heading", { name: "Прототип каталога" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+});
+
 test("действия на карточке проекта помещаются при ширине 320 пикселей", async ({
   page,
 }) => {
@@ -96,7 +230,7 @@ test("прямая ссылка на токены, инструкция и ко�
   });
   await page.goto(`${origin}/tokens`);
   await expect(
-    page.getByRole("heading", { name: "Токены", exact: true }),
+    page.getByRole("heading", { name: "Доступ агенту", exact: true }),
   ).toBeVisible();
   const guide = page.getByRole("link", { name: "Инструкция для агента" });
   await expect(guide).toHaveAttribute("href", "/agents.md");
@@ -235,4 +369,245 @@ test("загрузка ZIP в кабинете сразу публикует с�
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("link", { name })).toHaveAttribute("href", url);
   await expect(page.getByRole("status")).toHaveText("Сайт опубликован.");
+});
+
+test("администратор меняет роль другого участника", async ({ page }) => {
+  const member = {
+    id: "member",
+    name: "Участник проекта",
+    email: "member@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+  };
+  await page.route(`${origin}/api/users`, (route) =>
+    route.fulfill({ json: [member] }),
+  );
+  await page.route(`${origin}/api/users/${member.id}/role`, (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    const body = route.request().postDataJSON();
+    return route.fulfill({ json: { ...member, owner: body.owner } });
+  });
+  await page.goto(`${origin}/people`);
+  const row = page.getByRole("row").filter({ hasText: member.email });
+  await row.getByRole("button", { name: "Сменить роль" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("combobox", { name: "Роль", exact: true })
+    .selectOption("admin");
+  await dialog.getByRole("button", { name: "Сохранить роль" }).click();
+  await expect(row.getByText("Администратор", { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "Сменить роль" }).click();
+  await dialog
+    .getByRole("combobox", { name: "Роль", exact: true })
+    .selectOption("member");
+  await dialog.getByRole("button", { name: "Сохранить роль" }).click();
+  await expect(row.getByText("Участник", { exact: true })).toBeVisible();
+});
+
+test("администратор может выбрать проект при приглашении", async ({ page }) => {
+  await page.route(`${origin}/api/users`, (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] });
+    const body = route.request().postDataJSON();
+    expect(body.projectId).toBe(projectId);
+    expect(body.projectRole).toBe("guest");
+    return route.fulfill({
+      status: 201,
+      json: {
+        id: "invitee",
+        name: body.name,
+        email: body.email,
+        active: false,
+        owner: false,
+        state: "invited",
+        activationToken: "synthetic-invitation",
+      },
+    });
+  });
+  await page.goto(`${origin}/people`);
+  await page.getByRole("button", { name: "Пригласить участника" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Имя", { exact: true }).fill("Дизайнер");
+  await dialog
+    .getByLabel("Email", { exact: true })
+    .fill("designer@example.test");
+  await dialog
+    .getByRole("combobox", { name: "Проект", exact: true })
+    .selectOption(projectId);
+  await dialog
+    .getByRole("combobox", { name: "Роль в проекте", exact: true })
+    .selectOption("guest");
+  await dialog.getByRole("button", { name: "Создать приглашение" }).click();
+  await expect(
+    dialog.getByRole("heading", { name: "Ссылка активации" }),
+  ).toBeVisible();
+});
+
+test("гость видит ссылку на сайт своего проекта", async ({ page }) => {
+  const id = "22222222-3333-4444-8555-666666666666";
+  const url = `${origin}/sites/${id}/`;
+  await page.route(`${origin}/api/auth/me`, (route) =>
+    route.fulfill({
+      json: {
+        csrfToken: "fixture",
+        user: {
+          id: "member",
+          name: "Дизайнер",
+          email: "member@example.test",
+          active: true,
+          state: "active",
+          owner: false,
+        },
+      },
+    }),
+  );
+  await page.route(`${origin}/api/projects`, (route) =>
+    route.fulfill({ json: [{ ...project, role: "guest" }] }),
+  );
+  await page.route(`${origin}/api/v1/projects/${projectId}/sites`, (route) =>
+    route.fulfill({
+      json: [
+        {
+          id,
+          projectId,
+          name: "Прототип",
+          version: 1,
+          spa: false,
+          url,
+          publishedAt: "2026-12-09T10:00:00Z",
+          expiresAt: "2027-01-08T10:00:00Z",
+        },
+      ],
+    }),
+  );
+  await page.goto(`${origin}/sites`);
+  await expect(page.getByRole("link", { name: "Прототип" })).toHaveAttribute(
+    "href",
+    url,
+  );
+  await expect(
+    page.getByRole("button", { name: "Опубликовать ZIP" }),
+  ).toHaveCount(0);
+});
+
+test("член команды может публиковать сайты и менять настройки проекта", async ({
+  page,
+}) => {
+  const account = {
+    id: "team",
+    name: "Член команды",
+    email: "team@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+  };
+  await page.route(`${origin}/api/auth/me`, (route) =>
+    route.fulfill({ json: { csrfToken: "fixture", user: account } }),
+  );
+  await page.route(`${origin}/api/projects`, (route) =>
+    route.fulfill({ json: [{ ...project, role: "member" }] }),
+  );
+  await page.route(`${origin}/api/projects/${projectId}/members`, (route) =>
+    route.fulfill({
+      json: [
+        { ...account, role: "member" },
+        { ...account, id: "colleague", name: "Коллега", role: "guest" },
+      ],
+    }),
+  );
+  await page.goto(`${origin}/sites`);
+  await expect(
+    page.getByRole("button", { name: "Опубликовать ZIP" }),
+  ).toBeEnabled();
+  await page.getByRole("link", { name: "Проекты", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Настроить" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Создать проект" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Участники" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Коллега", { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Сменить роль" }),
+  ).toHaveCount(0);
+  await expect(
+    dialog.getByRole("button", { name: "Сохранить участника" }),
+  ).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Закрыть" }).click();
+  await page.getByRole("link", { name: "Доступ агенту", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Выпустить токен", exact: true })
+    .click();
+  await expect(
+    page.getByRole("checkbox", {
+      name: /Публикация сайтов в выбранных проектах/,
+    }),
+  ).toBeVisible();
+});
+
+test("администратор проекта меняет роль гостя на члена команды", async ({
+  page,
+}) => {
+  const guest = {
+    id: "guest",
+    name: "Рецензент",
+    email: "guest@example.test",
+    active: true,
+    state: "active",
+    owner: false,
+    role: "guest",
+  };
+  const path = `${origin}/api/projects/${projectId}/members`;
+  await page.route(path, (route) => route.fulfill({ json: [guest] }));
+  await page.route(`${path}/${guest.id}`, (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    expect(route.request().postDataJSON()).toEqual({ role: "member" });
+    return route.fulfill({ json: { ...guest, role: "member" } });
+  });
+  await page.goto(`${origin}/projects`);
+  await page.getByRole("button", { name: "Участники" }).click();
+  const dialog = page.getByRole("dialog");
+  const editor = dialog.locator(".person-row").filter({ hasText: guest.email });
+  await expect(editor.locator(".badge")).toHaveText("Гость");
+  await editor.getByRole("button", { name: "Сменить роль" }).click();
+  await editor
+    .getByRole("combobox", { name: "Роль в проекте" })
+    .selectOption("member");
+  await editor.getByRole("button", { name: "Сохранить роль" }).click();
+  await expect(editor.locator(".badge")).toHaveText("Член команды");
+});
+
+test("ссылка из уведомления сохраняет обсуждение при обновлении", async ({
+  page,
+}) => {
+  const threadId = "8266247e-3c83-4d7b-bf77-f5f840aa4b6f";
+  const prefix = origin + "/api/v1/projects/" + projectId + "/threads";
+  await page.route(prefix + "?**", (route) =>
+    route.fulfill({ json: { threads: [], nextCursor: null } }),
+  );
+  await page.route(prefix + "/" + threadId, (route) =>
+    route.fulfill({
+      json: {
+        id: threadId,
+        context: {
+          surface: "app",
+          pageTitle: "Оформление",
+          pageKey: "/",
+          build: "",
+        },
+        anchor: { label: "Оплата", selector: "#payment" },
+        comments: [],
+      },
+    }),
+  );
+  await page.goto(origin + "/?project=" + projectId + "&thread=" + threadId);
+  const title = page.getByRole("heading", { name: "Оплата", exact: true });
+  await expect(title).toBeVisible();
+  await page.getByRole("button", { name: "Обновить", exact: true }).click();
+  await expect(title).toBeVisible();
+  await page
+    .getByRole("searchbox", { name: "Поиск обсуждений" })
+    .fill("Доставка");
+  await expect(title).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.has("thread")).toBe(false);
 });

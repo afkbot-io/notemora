@@ -3,6 +3,7 @@
 import io
 from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -184,7 +185,7 @@ def test_views_and_widget_history_are_scoped_to_the_same_site(sandbox_api, proje
         assert (
             cabinet.post(
                 f"/api/projects/{project_id}/members",
-                json={"email": "reader@example.test", "role": "member"},
+                json={"email": "reader@example.test", "role": "guest"},
             ).status_code
             == 201
         )
@@ -318,3 +319,98 @@ def test_sandbox_embeds_private_fonts_in_authorized_styles(sandbox_api, project)
     with TestClient(app, base_url=ORIGIN) as outsider:
         assert outsider.get(assets + "assets/css/app.css").status_code == 401
         assert outsider.get(assets + "fonts/icons.ttf").status_code == 401
+
+
+def test_invited_guest_lists_and_opens_site_with_widget(sandbox_api, project):
+    admin, app = sandbox_api
+    site = publish(admin, project).json()
+    other_project = admin.post(
+        "/api/projects", json={"name": "Закрытый проект", "origins": []}
+    ).json()
+    other_site = publish(admin, other_project).json()
+    invitation = admin.post(
+        "/api/users",
+        json={
+            "email": "reviewer@example.test",
+            "name": "Участник",
+            "projectId": project["id"],
+            "projectRole": "guest",
+        },
+    )
+    assert invitation.status_code == 201
+    with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as member:
+        activation = member.post(
+            "/api/auth/activate",
+            json={"token": invitation.json()["activationToken"], "password": PASSWORD},
+        )
+        assert activation.status_code == 200
+        assert activation.json()["user"]["owner"] is False
+        member.headers["X-CSRF-Token"] = activation.json()["csrfToken"]
+        assert member.get("/api/projects").json() == [{**project, "role": "guest"}]
+        path = f"/api/v1/projects/{project['id']}/sites"
+        rows = member.get(path)
+        assert rows.status_code == 200
+        assert [(row["id"], row["url"]) for row in rows.json()] == [(site["id"], site["url"])]
+        frame, assets, _ = open_site(member, site)
+        assert member.get(frame, headers=ACCEPT).status_code == 200
+        assert member.get(assets + "assets/app.js", headers={"Origin": "null"}).status_code == 200
+        rights = widget(member, assets)
+        assert member.get(f"/api/v1/projects/{project['id']}/threads", headers=rights).is_success
+        assert publish(member, project).status_code == 403
+        assert member.get(f"/api/v1/projects/{other_project['id']}/sites").status_code == 404
+        assert (
+            member.post(
+                "/api/site-access/sandbox", json={"siteId": other_site["id"], "target": "/"}
+            ).status_code
+            == 404
+        )
+
+
+def test_invite_to_missing_project_creates_no_account(api):
+    admin, _ = api
+    invite = {"email": "reviewer@example.test", "name": "Участник"}
+    rejected = admin.post(
+        "/api/users", json={**invite, "projectId": "00000000-0000-0000-0000-000000000000"}
+    )
+    assert rejected.status_code == 404
+    assert admin.post("/api/users", json=invite).status_code == 201
+
+
+def test_site_review_closes_and_the_next_comment_starts_another(sandbox_api, project):
+    browser, _ = sandbox_api
+    base = f"/api/v1/projects/{project['id']}"
+    site = publish(browser, project).json()
+    _, assets, _ = open_site(browser, site)
+    access = widget(browser, assets)
+    initial = new_comment()
+    initial["context"].update(surface="site", pageKey="/", url=ORIGIN + "/")
+    saved = browser.post(base + "/threads", json=initial, headers=access)
+    assert saved.status_code == 201
+    thread = saved.json()
+    review_id = thread["reviewId"]
+    reviews = base + "/reviews"
+    renamed = browser.patch(reviews + "/" + review_id, json={"name": "Корзина"})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "Корзина"
+    assert publish(browser, project, site_id=site["id"]).status_code == 200
+    current = browser.get(reviews, params={"siteId": site["id"]}).json()["items"][0]
+    assert (current["startedVersion"], current["siteVersion"]) == (1, 2)
+    assert browser.post(reviews + "/" + review_id + "/close").status_code == 200
+    assert browser.get(base + "/threads", headers=access).json()["threads"] == []
+    archived = browser.get(base + "/threads", params={"reviewId": review_id}).json()["threads"]
+    assert [row["id"] for row in archived] == [thread["id"]]
+    reply = {"requestId": str(uuid4()), "body": "Ответ после закрытия"}
+    assert (
+        browser.post(
+            base + f"/threads/{thread['id']}/comments", json=reply, headers=access
+        ).status_code
+        == 409
+    )
+    assert (
+        browser.post(base + "/threads", json=initial, headers=access).json()["id"] == thread["id"]
+    )
+    second = browser.post(
+        base + "/threads", json={**initial, "requestId": str(uuid4())}, headers=access
+    )
+    assert second.status_code == 201
+    assert second.json()["reviewId"] != review_id
+    assert second.json()["id"] != thread["id"]

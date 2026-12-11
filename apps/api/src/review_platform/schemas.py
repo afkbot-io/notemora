@@ -6,8 +6,18 @@ from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
+
+from .roles import ProjectRole
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -53,6 +63,8 @@ class Wire(BaseModel):
 class UserCreate(Wire):
     email: str = Field(max_length=254)
     name: ShortText
+    project_id: UUID | None = None
+    project_role: ProjectRole = "member"
 
     @field_validator("email")
     @classmethod
@@ -66,6 +78,7 @@ class UserCreate(Wire):
 class Login(Wire):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=128)
+    link_keycloak: bool = False
 
 
 class Activate(Wire):
@@ -85,14 +98,31 @@ class ProjectCreate(Wire):
 
 class MemberCreate(Wire):
     email: str = Field(max_length=254)
-    role: Literal["owner", "moderator", "member"] = "member"
+    role: ProjectRole = "member"
+
+
+class MemberRoleUpdate(Wire):
+    role: ProjectRole
+
+
+class ThreadAssigneeUpdate(Wire):
+    assignee_id: UUID | None
 
 
 class TokenCreate(Wire):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-    project_ids: list[UUID] = Field(min_length=1, max_length=50)
+    project_access: Literal["selected", "all"] = "selected"
+    project_ids: list[UUID] = Field(default_factory=list, max_length=50)
     scopes: list[Scope] = Field(min_length=1, max_length=len(get_args(Scope)))
-    expires_in_days: int = Field(default=30, ge=1, le=365)
+    expires_in_days: StrictInt = Field(default=30, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def check_project_access(self):
+        if self.project_access == "all" and self.project_ids:
+            raise ValueError("Для доступа ко всем проектам список проектов должен быть пустым")
+        if self.project_access == "selected" and not self.project_ids:
+            raise ValueError("Выберите хотя бы один проект")
+        return self
 
 
 class Authorize(Wire):
@@ -155,6 +185,10 @@ class CommentStatusUpdate(Wire):
 
 class UserState(Wire):
     active: bool
+
+
+class UserRoleUpdate(Wire):
+    owner: bool = Field(strict=True)
 
 
 class CaptureContext(Wire):

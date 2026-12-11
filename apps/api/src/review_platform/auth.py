@@ -11,7 +11,9 @@ from pwdlib import PasswordHash
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from .models import Credential, Invitation, Membership, Project, User
+from .group_access import effective_role
+from .models import Credential, Invitation, Project, User
+from .roles import can_manage_project
 from .sites import active_site, sandbox_review_path
 from .time import utcnow
 
@@ -40,6 +42,12 @@ class Principal:
     user: User
     credential: Credential
     cookie: bool
+
+    @property
+    def limits_projects(self) -> bool:
+        return not self.cookie and not (
+            self.credential.kind == "pat" and self.credential.project_access == "all"
+        )
 
 
 def authenticate(request: Request, db: Session = Depends(db_session)) -> Principal:
@@ -122,16 +130,21 @@ def require_scope(principal: Principal, scope: str) -> None:
 
 def project_role(db: Session, principal: Principal, project_id: str) -> str:
     """Проверяет и область токена, и актуальное членство. Чужие ID отвечают 404."""
-    if not principal.cookie and project_id not in principal.credential.project_ids:
+    if principal.limits_projects and project_id not in principal.credential.project_ids:
         raise HTTPException(404, "Проект недоступен")
     if db.get(Project, project_id) is None:
         raise HTTPException(404, "Проект недоступен")
     if principal.user.owner:
         return "owner"
-    membership = db.get(Membership, (project_id, principal.user.id))
-    if membership is None:
+    role = effective_role(db, project_id, principal.user.id)
+    if role is None:
         raise HTTPException(404, "Проект недоступен")
-    return membership.role
+    return role
+
+
+def require_project_team(role: str) -> None:
+    if not can_manage_project(role):
+        raise HTTPException(403, "Нужна роль члена команды или администратора проекта")
 
 
 def create_invitation(db: Session, user: User) -> str:
