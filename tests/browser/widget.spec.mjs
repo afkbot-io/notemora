@@ -6,11 +6,17 @@ test("picking previews the exact block under the mouse without activating the pa
   context,
 }) => {
   const { widget, panel, target, confirm } = await openWidget(page, context);
+  const nested = page.locator("#nested");
   await widget.getByRole("button", { name: /Выбрать блок/ }).click();
-  await page.locator("#nested").hover();
+  await nested.hover();
   const preview = widget.locator('[data-review-highlight="pick"]');
+  await expectAligned(preview, nested);
+  await expect(widget.locator(".target-label")).toHaveText("Кнопка");
+  await page.keyboard.press("ArrowUp");
   await expectAligned(preview, target);
   await expect(widget.locator(".target-label")).toHaveText("Способ получения");
+  await page.keyboard.press("ArrowDown");
+  await expectAligned(preview, nested);
   await confirm.hover();
   await expectAligned(preview, confirm);
   await widget
@@ -28,6 +34,46 @@ test("picking previews the exact block under the mouse without activating the pa
   await expectAligned(
     widget.locator('[data-review-highlight="selected"]'),
     confirm,
+  );
+  await expect(page.locator("body")).not.toHaveAttribute("data-activated");
+});
+
+test("the keyboard can reach and select a visible SVG inside an open shadow root", async ({
+  page,
+  context,
+}) => {
+  const { widget, panel, target } = await openWidget(page, context);
+  await target.evaluate((card) => {
+    const host = document.createElement("div");
+    card.append(host);
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = `<button style="padding:12px">
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"
+        style="display:block;pointer-events:none">
+        <circle cx="12" cy="12" r="8" />
+      </svg>
+    </button>`;
+    root.querySelector("button").onclick = () => {
+      document.body.dataset.activated = "true";
+    };
+  });
+  const svg = target.locator("svg");
+  const preview = widget.locator('[data-review-highlight="pick"]');
+  await widget.getByRole("button", { name: /Выбрать блок/ }).click();
+  await target.locator("svg").locator("..").hover();
+  await expectAligned(
+    preview,
+    target.getByRole("button", { name: "", exact: true }),
+  );
+  await page.keyboard.press("ArrowDown");
+  await expectAligned(preview, svg);
+  await page.keyboard.press("Enter");
+  await expect(
+    panel.getByRole("textbox", { name: "Комментарий" }),
+  ).toBeVisible();
+  await expectAligned(
+    widget.locator('[data-review-highlight="selected"]'),
+    svg,
   );
   await expect(page.locator("body")).not.toHaveAttribute("data-activated");
 });
