@@ -32,6 +32,8 @@ MAX_FILES_BODY = 12 * 1024 * 1024
 MAX_EXPANDED = 24 * 1024 * 1024
 MAX_ENTRIES = 512
 MAX_SITES = 10
+MAX_DURATION_DAYS = 3650
+DEFAULT_DURATION_DAYS = 30
 SITE_TTL = timedelta(days=30)
 SITE_PREFIX = "/__notemora"
 SANDBOX_REVIEW_PATH = re.compile(
@@ -49,9 +51,20 @@ def cabinet_site_url(settings: Settings, site_id: str) -> str:
     return f"{settings.web_origin}/sites/{site_id}/"
 
 
-def active_site(db: Session, site_id: str) -> PublishedSite | None:
+def active_publication(now: datetime):
+    return or_(PublishedSite.expires_at.is_(None), PublishedSite.expires_at > now)
+
+
+def active_site(db: Session, site_id: str, version: int | None = None) -> PublishedSite | None:
     site = db.get(PublishedSite, site_id)
-    return site if site and site.expires_at > utcnow() else None
+    if not site or not site.active():
+        return None
+    # За время жизни сессии текущая сборка могла стать архивной.
+    if version is not None and version != site.version:
+        build = db.get(PublishedSiteVersion, (site_id, version))
+        if not build or build.published_at <= utcnow() - SITE_TTL:
+            return None
+    return site
 
 
 def has_site_history(now: datetime):
@@ -237,7 +250,13 @@ def purge_sites(db: Session) -> None:
         )
     expired_versions = (
         select(PublishedSiteVersion.site_id, PublishedSiteVersion.version)
-        .where(PublishedSiteVersion.published_at <= now - SITE_TTL)
+        .where(
+            PublishedSiteVersion.published_at <= now - SITE_TTL,
+            ~exists().where(
+                PublishedSite.id == PublishedSiteVersion.site_id,
+                PublishedSite.version == PublishedSiteVersion.version,
+            ),
+        )
         .order_by(PublishedSiteVersion.published_at)
         .limit(MAX_SITES)
         .with_for_update(skip_locked=True)

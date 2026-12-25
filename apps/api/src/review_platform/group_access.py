@@ -7,11 +7,15 @@ from .models import GroupMember, Membership, ProjectGroup
 
 _roles = {"guest": 1, "member": 2, "moderator": 3, "owner": 4}
 _direct = select(
-    Membership.project_id, Membership.user_id, case(_roles, value=Membership.role).label("rank")
+    Membership.project_id,
+    Membership.user_id,
+    Membership.updated_at.label("activity"),
+    case(_roles, value=Membership.role).label("rank"),
 )
 _inherited = select(
     ProjectGroup.project_id,
     GroupMember.user_id,
+    func.greatest(GroupMember.updated_at, ProjectGroup.updated_at).label("activity"),
     case(
         ((ProjectGroup.role == "member") & (GroupMember.role == "member"), 2),
         else_=1,
@@ -22,6 +26,7 @@ effective_memberships = (
     select(
         _sources.c.project_id,
         _sources.c.user_id,
+        func.max(_sources.c.activity).label("activity"),
         case({rank: role for role, rank in _roles.items()}, value=func.max(_sources.c.rank)).label(
             "role"
         ),

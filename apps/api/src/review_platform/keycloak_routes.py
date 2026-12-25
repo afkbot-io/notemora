@@ -4,16 +4,16 @@ from datetime import timedelta
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import delete, func, select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse
 
-from .auth import db_session, digest
+from .auth import db_session, digest, session_response
 from .config import Settings
 from .keycloak import (
     FLOW_SECONDS,
+    TOKEN_LENGTH,
     ServiceAccessDenied,
     authorization_url,
     local_target,
@@ -21,21 +21,13 @@ from .keycloak import (
     subject_for_code,
     with_status,
 )
+from .keycloak_flow import COOKIE_PATH, LINK_COOKIE, MAX_FLOWS, config_for, policy, take_flow
 from .models import KeycloakBinding, KeycloakFlow, User
 from .time import utcnow
 
 router = APIRouter(prefix="/api/auth/keycloak")
+FLOW_QUOTA_LOCK = 917604721  # Общий ключ блокировки квоты для всех версий API.
 FLOW_COOKIE = "notemora_keycloak_flow"
-LINK_COOKIE = "notemora_keycloak_link"
-COOKIE_PATH = "/api/auth"
-MAX_FLOWS = 1000
-
-
-def config_for(request: Request) -> Settings:
-    settings = request.app.state.settings
-    if not settings.keycloak_issuer:
-        raise HTTPException(404, "Вход через Keycloak отключён")
-    return settings
 
 
 def set_flow_cookie(response: Response, settings: Settings, name: str, token: str) -> None:
@@ -50,28 +42,6 @@ def set_flow_cookie(response: Response, settings: Settings, name: str, token: st
     )
 
 
-def policy(settings: Settings) -> str:
-    return digest(
-        settings.keycloak_issuer + "\n" + settings.keycloak_client_id + "\n" + settings.web_origin
-    )
-
-
-def take_flow(db: Session, settings: Settings, state: str, browser: str, phase: str):
-    return db.execute(
-        delete(KeycloakFlow)
-        .where(
-            KeycloakFlow.id == digest(state),
-            KeycloakFlow.browser == digest(browser),
-            KeycloakFlow.phase == phase,
-            KeycloakFlow.policy == policy(settings),
-            KeycloakFlow.expires_at > utcnow(),
-        )
-        .returning(
-            KeycloakFlow.target, KeycloakFlow.nonce, KeycloakFlow.verifier, KeycloakFlow.subject
-        )
-    ).one_or_none()
-
-
 @router.get("")
 def keycloak_config(request: Request):
     return {"enabled": bool(request.app.state.settings.keycloak_issuer)}
@@ -82,7 +52,7 @@ def start_login(request: Request, returnTo: str = "/", db: Session = Depends(db_
     settings = config_for(request)
     state, nonce, verifier, browser = (random_token() for _ in range(4))
     if db.get_bind().dialect.name == "postgresql":
-        db.execute(select(func.pg_advisory_xact_lock(917604721)))
+        db.execute(select(func.pg_advisory_xact_lock(FLOW_QUOTA_LOCK)))
     db.execute(delete(KeycloakFlow).where(KeycloakFlow.expires_at <= utcnow()))
     if (db.scalar(select(func.count()).select_from(KeycloakFlow)) or 0) >= MAX_FLOWS:
         return RedirectResponse(with_status(local_target(returnTo), "failed"), status_code=303)
@@ -126,7 +96,7 @@ def callback(
     browser = request.cookies.get(FLOW_COOKIE, "")
     flow = (
         take_flow(db, settings, state, browser, "auth")
-        if len(state) == len(browser) == 43
+        if len(state) == len(browser) == TOKEN_LENGTH
         else None
     )
     db.commit()
@@ -157,8 +127,6 @@ def callback(
     if binding:
         user = db.get(User, binding.user_id)
         if user and user.active:
-            from .auth_routes import session_response
-
             session_response(request, response, db, user)
             response.headers["location"] = target
         return response
@@ -178,25 +146,3 @@ def callback(
     response.headers["location"] = with_status(target, "link")
     set_flow_cookie(response, settings, LINK_COOKIE, proof)
     return response
-
-
-def link_after_password(request: Request, response: Response, db: Session, user: User) -> None:
-    settings = config_for(request)
-    proof = request.cookies.get(LINK_COOKIE, "")
-    flow = take_flow(db, settings, proof, proof, "link") if len(proof) == 43 else None
-    if flow is None or not flow.subject:
-        raise HTTPException(409, "Начните вход через Keycloak заново")
-    db.execute(
-        insert(KeycloakBinding)
-        .values(
-            issuer=settings.keycloak_issuer,
-            subject=flow.subject,
-            user_id=user.id,
-        )
-        .on_conflict_do_nothing()
-    )
-    binding = db.get(KeycloakBinding, (settings.keycloak_issuer, flow.subject))
-    if binding is None or binding.user_id != user.id:
-        db.commit()
-        raise HTTPException(409, "Этот аккаунт уже связан с другой учётной записью")
-    response.delete_cookie(LINK_COOKIE, path=COOKIE_PATH)

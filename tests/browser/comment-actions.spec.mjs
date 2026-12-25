@@ -13,6 +13,7 @@ for (const surface of ["виджет", "кабинет"]) {
             await openWidget(page, context, {
               existing: true,
               twoComments: true,
+              screenshots: true,
             })
           ).panel
         : await openCabinet(page, context);
@@ -43,9 +44,21 @@ for (const surface of ["виджет", "кабинет"]) {
       name: surface === "виджет" ? "Ответить" : "Ответить в обсуждении",
       exact: true,
     });
+    const hint = panel.getByText(
+      surface === "виджет"
+        ? "Снимок страницы будет прикреплён."
+        : "Добавить снимок",
+      { exact: true },
+    );
+    await expect(hint).toBeVisible();
     await general.fill(unsent);
     await first.getByRole("button", { name: "Ответить", exact: true }).click();
     const input = panel.getByRole("textbox", { name: /Ответ на комментарий/ });
+    await expect(hint).toHaveCount(0);
+    const files = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/attachments")) files.push(request.url());
+    });
     await expect(input).toHaveValue("");
     await input.fill("Проверил, теперь одинаково");
     await panel
@@ -63,6 +76,9 @@ for (const surface of ["виджет", "кабинет"]) {
     ).toHaveCount(0);
     await expect(articles.nth(2)).toContainText("Проверить подпись кнопки");
     await expect(general).toHaveValue(unsent);
+    await expect(hint).toBeVisible();
+    await expect(articles.nth(1).locator("img")).toHaveCount(0);
+    expect(files).toEqual([]);
   });
 }
 

@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "Notemora",
+  "short_name": "Notemora",
+  "lang": "ru",
+  "description": "Обсуждения интерфейсов и версии прототипов",
+  "start_url": "/my-work",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f7fb",
+  "theme_color": "#315bdf",
+  "icons": [
+    { "src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any" },
+    { "src": "/apple-touch-icon.png", "type": "image/png", "sizes": "180x180" }
+  ]
+}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import { canManageProject, message, projectSchema, request } from "./api";
 import type { Project } from "./api";
 import { Empty, Modal, Notice } from "./ui";
@@ -13,19 +13,23 @@ export function Projects({
   owner,
   reload,
   selectProject,
-  openSites,
-  openPeople,
+  onRemoved,
+  creating,
+  finishCreate,
   openGroups,
 }: {
   project?: Project;
   owner: boolean;
   reload: () => Promise<void>;
+  onRemoved: () => void;
   selectProject: (id: string) => void;
-  openSites: () => void;
-  openPeople: () => void;
+  creating: boolean;
+  finishCreate: () => void;
   openGroups: () => void;
 }) {
-  const [task, setTask] = useState<Task>();
+  const [task, setTask] = useState<Task | undefined>(
+    owner && creating ? "create" : undefined,
+  );
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
@@ -67,7 +71,8 @@ export function Projects({
       }
       setTask(undefined);
       setFeedback(task === "remove" ? "Проект удалён." : "Проект сохранён.");
-      if (task !== "create") await reload();
+      if (task === "remove") onRemoved();
+      if (task === "edit") await reload();
     } catch (failure) {
       setError(message(failure));
     } finally {
@@ -77,13 +82,6 @@ export function Projects({
 
   return (
     <>
-      {owner && (
-        <div className="workspace-actions">
-          <button className="primary" onClick={() => open("create")}>
-            Создать проект
-          </button>
-        </div>
-      )}
       {feedback && (
         <p className="workspace-feedback" role="status">
           {feedback}
@@ -94,10 +92,8 @@ export function Projects({
         <div className="project-settings">
           <article className="workspace-card">
             <div className="workspace-card-heading">
-              <h2>{project.name}</h2>
+              <h2 title={project.name}>{project.name}</h2>
               <div className="inline-actions">
-                <button onClick={openSites}>Сайты</button>
-                {canEdit && <button onClick={openPeople}>Участники</button>}
                 {canEdit && (
                   <button onClick={() => open("edit")}>Настроить</button>
                 )}
@@ -157,6 +153,7 @@ export function Projects({
           }
           close={() => {
             if (!busy) {
+              if (task === "create") finishCreate();
               setTask(undefined);
               setError("");
             }

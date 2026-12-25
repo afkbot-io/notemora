@@ -9,7 +9,8 @@ from sqlalchemy import and_, delete, exists, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from .auth import TTL, Principal, digest
+from .auth import TTL, Principal, digest, project_role, require_project_team
+from .group_access import effective_role
 from .models import (
     Attachment,
     Comment,
@@ -22,10 +23,10 @@ from .models import (
     User,
     identifier,
 )
+from .review_schemas import CreateThread, Reply
 from .roles import can_manage_project
-from .schemas import CreateThread, Reply
 from .site_documents import stored_site_path
-from .sites import SITE_TTL, purge_sites
+from .sites import SITE_TTL, active_publication, purge_sites
 from .storage import Storage
 from .time import utcnow
 
@@ -195,39 +196,21 @@ def require_open_review(db: Session, review_id: str | None) -> None:
             raise HTTPException(409, "Проверка закрыта")
 
 
-def add_message(
-    db: Session,
-    project_id: str,
-    principal: Principal,
-    payload: CreateThread | Reply,
-    thread_id: str | None = None,
-) -> Thread:
-    """Сохраняет сообщение один раз. Повтор удалённого/истёкшего сообщения даёт 409."""
-    data = payload.model_dump(mode="json", by_alias=True)
-    if "context" in data and data["context"].get("sitePath") is None:
-        data["context"].pop("sitePath", None)
-    site_id = principal.credential.site_id
-    parent_id = data.get("parentCommentId")
-    if parent_id is None:
-        # Старые запросы без родителя должны сохранить тот же отпечаток.
-        data.pop("parentCommentId", None)
-    intent = {"thread": thread_id, "payload": data}
-    if site_id:
-        intent["site"] = site_id
-    fingerprint = digest(json.dumps(intent, sort_keys=True, ensure_ascii=False))
-    operation_id = identifier()
+def _reserve_message(
+    db: Session, project_id: str, principal: Principal, request_id: str, fingerprint: str
+) -> Operation | Thread:
+    """Резервирует отправку либо возвращает доступную ветку исходной операции."""
     inserted = db.scalar(
         insert(Operation)
         .values(
-            id=operation_id,
             project_id=project_id,
             user_id=principal.user.id,
-            request_id=str(payload.request_id),
+            request_id=request_id,
             fingerprint=fingerprint,
             expires_at=utcnow() + TTL,
         )
         .on_conflict_do_nothing()
-        .returning(Operation.id)
+        .returning(Operation)
     )
     if inserted is None:
         operation = db.scalar(
@@ -235,7 +218,7 @@ def add_message(
             .where(
                 Operation.project_id == project_id,
                 Operation.user_id == principal.user.id,
-                Operation.request_id == str(payload.request_id),
+                Operation.request_id == request_id,
             )
             .with_for_update()
         )
@@ -250,139 +233,219 @@ def add_message(
         if thread is None:
             raise HTTPException(404, "Обсуждение недоступно")
         return thread
-    operation = db.get(Operation, operation_id)
-    site_version = principal.credential.site_version
+    return inserted
+
+
+def _reply_target(
+    db: Session, project_id: str, principal: Principal, thread_id: str, parent_id: str | None
+) -> tuple[Thread, Comment | None]:
+    """Блокирует существующую ветку и проверяет родителя прямого ответа."""
     parent = None
-    if thread_id:
-        query = select(Thread).where(
-            Thread.id == thread_id, Thread.project_id == project_id, visible_thread(principal)
-        )
-        thread = db.scalar(query)
-        if thread is None:
-            raise HTTPException(404, "Обсуждение недоступно")
-        require_open_review(db, thread.review_id)
-        thread = db.scalar(query.with_for_update())
-        if thread is None or not db.scalar(
-            select(exists().where(Comment.thread_id == thread.id, Comment.expires_at > utcnow()))
-        ):
-            raise HTTPException(404, "Обсуждение недоступно")
-        site_version = thread.site_version
-        if parent_id is not None:
-            parent = db.scalar(
-                select(Comment)
-                .where(
-                    Comment.id == parent_id,
-                    Comment.thread_id == thread.id,
-                    Comment.expires_at > utcnow(),
-                )
-                .with_for_update()
+    query = select(Thread).where(
+        Thread.id == thread_id, Thread.project_id == project_id, visible_thread(principal)
+    )
+    thread = db.scalar(query)
+    if thread is None:
+        raise HTTPException(404, "Обсуждение недоступно")
+    require_open_review(db, thread.review_id)
+    thread = db.scalar(query.with_for_update())
+    if thread is None or not db.scalar(
+        select(exists().where(Comment.thread_id == thread.id, Comment.expires_at > utcnow()))
+    ):
+        raise HTTPException(404, "Обсуждение недоступно")
+    if parent_id is not None:
+        parent = db.scalar(
+            select(Comment)
+            .where(
+                Comment.id == parent_id,
+                Comment.thread_id == thread.id,
+                Comment.expires_at > utcnow(),
             )
-            if parent is None:
-                raise HTTPException(404, "Комментарий для ответа недоступен")
-            if parent.parent_comment_id is not None:
-                raise HTTPException(422, "Ответить можно на комментарий верхнего уровня")
+            .with_for_update()
+        )
+        if parent is None:
+            raise HTTPException(404, "Комментарий для ответа недоступен")
+        if parent.parent_comment_id is not None:
+            raise HTTPException(422, "Ответить можно на комментарий верхнего уровня")
+    return thread, parent
+
+
+def _start_thread(db: Session, project_id: str, principal: Principal, data: dict) -> Thread:
+    """Проверяет контекст и атомарно находит либо создаёт ветку блока."""
+    site_id = principal.credential.site_id
+    site_version = principal.credential.site_version
+    context = safe_context(db, project_id, data["context"], principal)
+    if (context["surface"] == "site") != bool(site_id):
+        raise HTTPException(422, "Контекст сайта должен быть создан его виджетом")
+    review = None
+    if site_id:
+        site = db.scalar(
+            select(PublishedSite)
+            .where(
+                PublishedSite.id == site_id,
+                PublishedSite.project_id == project_id,
+                active_publication(utcnow()),
+            )
+            .with_for_update()
+        )
+        if site is None or site_version is None:
+            raise HTTPException(404, "Сайт недоступен")
+        review = open_site_review(db, site, site_version)
+        context.update(
+            siteName=site.name,
+            build=f"v{site_version}",
+            url=context["url"] or principal.credential.origin + "/",
+        )
+    anchor = data["anchor"]
+    anchor_key = anchor["key"]
+    anchor_digest = digest(f"{site_id}\0{anchor_key}" if site_id else anchor_key)
+    selected_thread = None
+    if review is not None:
+        selected_thread = db.scalar(
+            select(Thread)
+            .where(
+                Thread.review_id == review.id,
+                Thread.site_version == site_version,
+                Thread.page_key == context["pageKey"],
+                Thread.anchor_digest == anchor_digest,
+            )
+            .with_for_update()
+        )
+        anchor_scope = review.id if site_version == 1 else f"{review.id}\0{site_version}"
+        anchor_digest = digest(f"{anchor_scope}\0{anchor_key}")
+    values = dict(
+        id=identifier(),
+        project_id=project_id,
+        surface=context["surface"],
+        page_key=context["pageKey"],
+        anchor_digest=anchor_digest,
+        review_id=review.id if review else None,
+        site_version=site_version,
+        context=context,
+        anchor=anchor,
+    )
+    thread = selected_thread or db.scalar(
+        insert(Thread)
+        .values(**values)
+        .on_conflict_do_update(
+            index_elements=[
+                Thread.project_id,
+                Thread.surface,
+                Thread.page_key,
+                Thread.anchor_digest,
+            ],
+            set_={"id": Thread.id},
+        )
+        .returning(Thread)
+    )
+    return thread
+
+
+def _lock_attachments(
+    db: Session, principal: Principal, thread: Thread, payload: CreateThread | Reply
+) -> list[Attachment]:
+    """Блокирует снимки в общем порядке и проверяет принадлежность до привязки."""
+    ids = {str(item) for item in payload.attachment_ids}
+    if not ids:
+        if payload.capture_state == "captured":
+            raise HTTPException(422, "Состояние captured требует снимок")
+        return []
+    files = list(
+        db.scalars(
+            select(Attachment)
+            .where(
+                Attachment.id.in_(ids),
+                Attachment.project_id == thread.project_id,
+                Attachment.user_id == principal.user.id,
+                Attachment.state == "uploaded",
+                Attachment.created_at >= utcnow() - timedelta(hours=1),
+            )
+            .order_by(Attachment.id)
+            .with_for_update()
+        )
+    )
+    if len(files) != len(ids):
+        raise HTTPException(422, "Снимок недоступен или уже прикреплён")
+    for row in files:
+        site_id = row.context.get("siteId")
+        version = row.context.get("siteVersion")
+        if principal.credential.site_id is not None and site_id != principal.credential.site_id:
+            raise HTTPException(422, "Снимок недоступен или уже прикреплён")
+        if site_id is not None and (
+            site_id != thread.context.get("siteId") or version != thread.site_version
+        ):
+            raise HTTPException(422, "Снимок недоступен или уже прикреплён")
+    return files
+
+
+def _notify(
+    db: Session,
+    principal: Principal,
+    thread: Thread,
+    comment: Comment,
+    parent: Comment | None,
+    mention: str | None,
+) -> None:
+    """Проверяет упоминание и объединяет получателей одного уведомления."""
+    project_id = thread.project_id
+    if mention:
+        require_project_team(project_role(db, principal, project_id))
+        target = db.get(User, mention)
+        if not target or not target.active or not effective_role(db, project_id, mention):
+            raise HTTPException(422, "Участник недоступен")
+    recipients = {thread.assignee_id, parent.user_id if parent else None, mention}
+    for recipient in recipients - {None, principal.user.id}:
+        db.add(
+            ReviewNotification(
+                user_id=recipient,
+                thread_id=thread.id,
+                comment_id=comment.id,
+                kind="mention" if recipient == mention else "comment",
+            )
+        )
+
+
+def add_message(
+    db: Session,
+    project_id: str,
+    principal: Principal,
+    payload: CreateThread | Reply,
+    thread_id: str | None = None,
+) -> Thread:
+    """Сохраняет сообщение один раз. Повтор удалённого/истёкшего сообщения даёт 409."""
+    data = payload.model_dump(mode="json", by_alias=True)
+    if "context" in data and data["context"].get("sitePath") is None:
+        data["context"].pop("sitePath", None)
+    site_id = principal.credential.site_id
+    mention = data.get("mentionId")
+    if mention is None:
+        data.pop("mentionId", None)
+    parent_id = data.get("parentCommentId")
+    if parent_id is None:
+        # Старые запросы без родителя должны сохранить тот же отпечаток.
+        data.pop("parentCommentId", None)
+    intent = {"thread": thread_id, "payload": data}
+    if site_id:
+        intent["site"] = site_id
+    fingerprint = digest(json.dumps(intent, sort_keys=True, ensure_ascii=False))
+    operation = _reserve_message(db, project_id, principal, str(payload.request_id), fingerprint)
+    if isinstance(operation, Thread):
+        return operation
+    if thread_id:
+        thread, parent = _reply_target(db, project_id, principal, thread_id, parent_id)
     else:
         if not isinstance(payload, CreateThread):
             raise HTTPException(422, "Нужен контекст блока")
-        context = safe_context(db, project_id, data["context"], principal)
-        if (context["surface"] == "site") != bool(site_id):
-            raise HTTPException(422, "Контекст сайта должен быть создан его виджетом")
-        review = None
-        if site_id:
-            site = db.scalar(
-                select(PublishedSite)
-                .where(
-                    PublishedSite.id == site_id,
-                    PublishedSite.project_id == project_id,
-                    PublishedSite.expires_at > utcnow(),
-                )
-                .with_for_update()
-            )
-            if site is None or site_version is None:
-                raise HTTPException(404, "Сайт недоступен")
-            review = open_site_review(db, site, site_version)
-            context.update(
-                siteName=site.name,
-                build=f"v{site_version}",
-                url=context["url"] or principal.credential.origin + "/",
-            )
-        anchor = data["anchor"]
-        anchor_key = anchor["key"]
-        anchor_digest = digest(f"{site_id}\0{anchor_key}" if site_id else anchor_key)
-        selected_thread = None
-        if review is not None:
-            selected_thread = db.scalar(
-                select(Thread)
-                .where(
-                    Thread.review_id == review.id,
-                    Thread.site_version == site_version,
-                    Thread.page_key == context["pageKey"],
-                    Thread.anchor_digest == anchor_digest,
-                )
-                .with_for_update()
-            )
-            anchor_scope = review.id if site_version == 1 else f"{review.id}\0{site_version}"
-            anchor_digest = digest(f"{anchor_scope}\0{anchor_key}")
-        values = dict(
-            id=identifier(),
-            project_id=project_id,
-            surface=context["surface"],
-            page_key=context["pageKey"],
-            anchor_digest=anchor_digest,
-            review_id=review.id if review else None,
-            site_version=site_version,
-            context=context,
-            anchor=anchor,
-        )
-        thread = selected_thread or db.scalar(
-            insert(Thread)
-            .values(**values)
-            .on_conflict_do_update(
-                index_elements=[
-                    Thread.project_id,
-                    Thread.surface,
-                    Thread.page_key,
-                    Thread.anchor_digest,
-                ],
-                set_={"id": Thread.id},
-            )
-            .returning(Thread)
-        )
-    files = []
-    for file_id in payload.attachment_ids:
-        row = db.scalar(select(Attachment).where(Attachment.id == str(file_id)).with_for_update())
-        if (
-            row is None
-            or row.project_id != project_id
-            or row.user_id != principal.user.id
-            or row.state != "uploaded"
-            or (
-                site_id is not None
-                and (
-                    row.context.get("siteId") != site_id
-                    or row.context.get("siteVersion") != site_version
-                )
-            )
-            or (
-                row.context.get("siteId") is not None
-                and (
-                    row.context.get("siteId") != thread.context.get("siteId")
-                    or row.context.get("siteVersion") != thread.site_version
-                )
-            )
-            or row.created_at < utcnow() - timedelta(hours=1)
-        ):
-            raise HTTPException(422, "Снимок недоступен или уже прикреплён")
-        files.append(row)
-    if payload.capture_state == "captured" and not files:
-        raise HTTPException(422, "Состояние captured требует снимок")
+        thread = _start_thread(db, project_id, principal, data)
+        parent = None
+    files = _lock_attachments(db, principal, thread, payload)
     comment = Comment(
         thread_id=thread.id,
         user_id=principal.user.id,
         body=payload.body,
         parent_comment_id=parent_id,
         capture_state=payload.capture_state,
-        site_version=site_version,
+        site_version=thread.site_version,
         expires_at=utcnow() + (SITE_TTL if thread.review_id else TTL),
     )
     db.add(comment)
@@ -390,13 +453,7 @@ def add_message(
     for row in files:
         row.state = "linked"
         row.comment_id = comment.id
-    recipients = {thread.assignee_id, parent.user_id if parent else None}
-    for recipient in recipients - {None, principal.user.id}:
-        db.add(
-            ReviewNotification(
-                user_id=recipient, thread_id=thread.id, comment_id=comment.id, kind="comment"
-            )
-        )
+    _notify(db, principal, thread, comment, parent, mention)
     operation.comment_id = comment.id
     operation.expires_at = comment.expires_at
     db.commit()

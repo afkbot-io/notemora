@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { useId, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import type { SiteFolder } from "./api";
@@ -27,22 +28,9 @@ export function startSiteDrag(event: DragEvent, drag: SiteDrag) {
   event.dataTransfer.effectAllowed = "move";
 }
 
-export function FolderIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      aria-hidden="true"
-    >
-      <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-    </svg>
-  );
-}
-
 export function SiteFolderTree({
   folders,
+  actions,
   selected,
   onSelect,
   counts,
@@ -53,6 +41,7 @@ export function SiteFolderTree({
   onDrop,
 }: {
   folders: ReadonlyMap<string, SiteFolder>;
+  actions?: ReactNode;
   selected: SiteLocation;
   onSelect: (id: SiteLocation) => void;
   counts: ReadonlyMap<SiteLocation, number>;
@@ -133,11 +122,9 @@ export function SiteFolderTree({
               })
             }
           >
-            {isOpen ? "▾" : "▸"}
+            <Icon name={isOpen ? "down" : "right"} />
           </button>
-        ) : (
-          <span className="site-folder-spacer" />
-        )}
+        ) : null}
         <button
           className="site-folder-select"
           aria-current={id === selected ? "page" : undefined}
@@ -181,7 +168,13 @@ export function SiteFolderTree({
       const expandable = children.has(folder.id);
       return (
         <li key={folder.id}>
-          {row(folder.id, folder.name, depth, <FolderIcon />, expandable)}
+          {row(
+            folder.id,
+            folder.name,
+            depth,
+            <Icon name="folder" />,
+            expandable,
+          )}
           {expandable && !collapsed.has(folder.id) && (
             <ul>{branch(folder.id, depth + 1)}</ul>
           )}
@@ -209,10 +202,11 @@ export function SiteFolderTree({
         aria-controls={contentId}
         onClick={() => setMobileExpanded((open) => !open)}
       >
-        <FolderIcon />
+        <Icon name="folder" />
         Папки
-        <span aria-hidden="true">{mobileExpanded ? "▴" : "▾"}</span>
+        <Icon name={mobileExpanded ? "up" : "down"} />
       </button>
+      {actions}
       <div
         id={contentId}
         className="site-folder-content"
@@ -234,7 +228,7 @@ export function SiteFolderTree({
           {normalized
             ? matches.map(({ folder, path }) => (
                 <li key={folder.id}>
-                  {row(folder.id, path, 0, <FolderIcon />)}
+                  {row(folder.id, path, 0, <Icon name="folder" />)}
                 </li>
               ))
             : branch(null, 0)}

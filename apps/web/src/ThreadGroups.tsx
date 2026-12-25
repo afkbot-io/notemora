@@ -17,12 +17,14 @@ export function sourceName(thread: Thread, sites: ReadonlyMap<string, Site>) {
 
 export function ThreadGroups({
   threads,
+  status,
   sites,
   selected,
   busy,
   select,
 }: {
   threads: Thread[];
+  status: string;
   sites: ReadonlyMap<string, Site>;
   selected: string;
   busy: boolean;
@@ -64,7 +66,10 @@ export function ThreadGroups({
                 onClick={() => select(thread.id)}
               >
                 <span className="thread-row-top">
-                  <span>{thread.context.pageTitle}</span>
+                  <span>
+                    {thread.context.pageTitle}
+                    {thread.siteVersion && " · v" + thread.siteVersion}
+                  </span>
                   {last && (
                     <time dateTime={last.createdAt}>
                       {date(last.createdAt)}
@@ -73,7 +78,14 @@ export function ThreadGroups({
                 </span>
                 <strong>{thread.anchor.label}</strong>
                 <span className="thread-excerpt">
-                  {thread.comments[0]?.body}
+                  {
+                    (status
+                      ? thread.comments.find(
+                          (comment) => comment.status === status,
+                        )
+                      : thread.comments[0]
+                    )?.body
+                  }
                 </span>
                 <span className="thread-row-foot">
                   <span>{thread.assignee?.name ?? "Без ответственного"}</span>

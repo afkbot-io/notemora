@@ -1,7 +1,7 @@
 """Публикация, доступ по проекту и изоляция браузерного просмотра без поддоменов."""
 
 import io
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .conftest import new_comment
+from .sql_capture import capture_sql
 
 ORIGIN = "https://testserver"
 ACCEPT = {"Accept": "text/html"}
@@ -32,7 +33,7 @@ def sandbox_api(api):
     return client, app
 
 
-def archive(**files: str) -> bytes:
+def archive(**files: str | bytes) -> bytes:
     output = io.BytesIO()
     with ZipFile(output, "w", ZIP_DEFLATED) as zipped:
         for path, body in files.items():
@@ -256,6 +257,20 @@ def test_versions_keep_html_assets_and_comments_with_the_original_build(sandbox_
     current = browser.post(threads, json=payload, headers=second).json()
     assert current["id"] != original["id"]
     assert current["siteVersion"] == 2
+    work = browser.get("/api/notifications/work?category=owned").json()["items"]
+    assert {row["siteVersion"] for row in work} == {1, 2}
+    assert all(row["owned"] and row["preview"] for row in work)
+    assert browser.get("/api/notifications/work?search=NO_MATCH_123").json()["items"] == []
+    assert (
+        len(
+            browser.get(
+                "/api/notifications/work", params={"search": work[0]["projectName"]}
+            ).json()["items"]
+        )
+        >= 2
+    )
+    filtered = browser.get(threads, params={"siteId": old["id"], "siteVersion": 2}).json()
+    assert [item["id"] for item in filtered["threads"]] == [current["id"]]
     assert [row["siteVersion"] for row in current["comments"]] == [2]
     reply = browser.post(
         f"{threads}/{original['id']}/comments",
@@ -530,3 +545,234 @@ def test_site_review_closes_and_the_next_comment_starts_another(sandbox_api, pro
     assert second.status_code == 201
     assert second.json()["reviewId"] != review_id
     assert second.json()["id"] != thread["id"]
+
+
+def test_publication_duration_survives_cleanup_and_replacement(sandbox_api, project):
+    client, app = sandbox_api
+    site = publish(client, project, durationDays="90").json()
+    path = f"/api/v1/projects/{project['id']}/sites/{site['id']}"
+    assert site["durationDays"] == 90
+    assert datetime.fromisoformat(site["expiresAt"]) - datetime.fromisoformat(
+        site["publishedAt"]
+    ) == timedelta(days=90)
+    for invalid in [-1, 3651, True, 1.1]:
+        assert client.patch(path, json={"durationDays": invalid}).status_code == 422
+    changed = client.patch(path, json={"durationDays": 0}).json()
+    assert changed["expiresAt"] is None and changed["version"] == 1
+    assert changed["url"] == site["url"]
+    with Session(app.state.engine) as db, db.begin():
+        db.get(PublishedSiteVersion, (site["id"], 1)).published_at = utcnow() - timedelta(days=40)
+        db.flush()
+        purge_sites(db)
+    frame, _, _ = open_site(client, site)
+    assert client.get(frame).status_code == 200
+    updated = publish(client, project, site_id=site["id"]).json()
+    assert updated["expiresAt"] is None and updated["version"] == 2
+    assert client.get(frame).status_code == 404
+    assert [row["version"] for row in open_site(client, site)[2].json()["versions"]] == [2]
+    restored = client.patch(path, json={"durationDays": 7}).json()
+    assert (
+        timedelta(days=6)
+        < datetime.fromisoformat(restored["expiresAt"]) - utcnow()
+        <= timedelta(days=7)
+    )
+    assert client.patch(path, json={"durationDays": 0}).status_code == 200
+    assert client.delete(path).status_code == 204
+    assert client.patch(path, json={"durationDays": 90}).status_code == 404
+    assert client.get(frame).status_code == 404
+
+
+def test_public_link_and_diff(sandbox_api, project):
+    client, app = sandbox_api
+    anon = TestClient(app, base_url=ORIGIN)
+    base = f"/api/v1/projects/{project['id']}/sites"
+    site = publish(client, project).json()
+    path = base + "/" + site["id"]
+    assert site["publicUrl"] is None
+    assert site["creator"] == site["owner"]
+    guest, _ = new_user(client, app, "guest-public@example.test")
+    client.post(
+        f"/api/projects/{project['id']}/members",
+        json={"email": "guest-public@example.test", "role": "guest"},
+    )
+    assert guest.patch(path, json={"public": True}).status_code == 403
+    url = client.patch(path, json={"public": True}).json()["publicUrl"]
+    page = anon.get(url)
+    assert page.status_code == 200 and "Бета" in page.text and "widget.js" not in page.text
+    prefix = content_path(parse_qs(urlsplit(str(page.url)).query)[VIEW_PARAM][0])
+    assert anon.get(prefix + "assets/app.js").status_code == 200
+    assert anon.post(prefix + "__notemora/widget", headers={"Origin": "null"}).status_code != 200
+    assert anon.get(path + "/versions").status_code == 401
+    preview = client.post(
+        "/api/site-access/sandbox", json={"siteId": site["id"], "preview": True}
+    ).json()
+    assert "widget.js" not in client.get(preview["url"]).text
+    repeated = client.post("/api/site-access/sandbox", json={"siteId": site["id"], "preview": True})
+    assert repeated.json()["url"] == preview["url"]
+    assert "set-cookie" not in repeated.headers
+    assert anon.get(preview["url"]).status_code == 401
+    publish(
+        client,
+        project,
+        archive(**{"index.html": "Обновлено", "new.css": "body{}"}),
+        site_id=site["id"],
+    )
+    assert "Обновлено" in anon.get(url).text
+    diff = client.get(path + "/diff?before=1&after=2").json()
+    assert diff == {
+        "added": ["new.css"],
+        "removed": ["assets/app.js"],
+        "changed": ["index.html"],
+        "unchanged": 0,
+    }
+    assert client.get(path + "/diff?before=1&after=1").status_code == 422
+    assert client.patch(path, json={"public": False}).json()["publicUrl"] is None
+    assert anon.get(url).status_code == 401
+    assert client.patch(path, json={"public": True}).json()["publicUrl"] != url
+    assert anon.get(url).status_code == 401
+
+
+def test_catalog_recency_and_cover(sandbox_api, project):
+    """После смены срока карточка поднимается, обложка видна только с доступом."""
+    from pathlib import Path
+
+    client, app = sandbox_api
+    png = Path("apps/web/public/social-card.png").read_bytes()
+    base = f"/api/v1/projects/{project['id']}"
+    a = publish(
+        client, project, archive(**{"index.html": "Первый", "notemora-cover.png": png})
+    ).json()
+    b = publish(client, project).json()
+    assert client.get(base + "/sites").json()[0]["id"] == b["id"]
+    client.patch(base + "/sites/" + a["id"], json={"durationDays": 33})
+    assert client.get(base + "/sites").json()[0]["id"] == a["id"]
+    assert a["coverPath"] == "notemora-cover.png"
+    preview = client.post(
+        "/api/site-access/sandbox", json={"siteId": a["id"], "preview": True}
+    ).json()
+    assert client.get(preview["coverUrl"]).content == png
+    assert TestClient(app, base_url=ORIGIN).get(preview["coverUrl"]).status_code == 401
+    assert publish(client, project, site_id=a["id"]).json()["coverPath"] is None
+    folders = base + "/site-folders"
+    first = client.post(folders, json={"name": "А"}).json()
+    second = client.post(folders, json={"name": "Я"}).json()
+    assert client.get(folders).json()[0] == second
+    client.patch(folders + "/" + first["id"], json={"name": "Ю"})
+    assert client.get(folders).json()[0]["id"] == first["id"]
+
+
+def test_gallery_reads_only_requested_version(sandbox_api, project):
+    """Карточка не загружает историю сборок или содержимое файлов для корневого пути."""
+    from sqlalchemy import event
+
+    client, app = sandbox_api
+    site = publish(client, project).json()
+    for _ in range(7):
+        assert publish(client, project, site_id=site["id"]).is_success
+    versions = []
+    queries = []
+
+    def loaded(row, context):
+        versions.append(row.version)
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    event.listen(PublishedSiteVersion, "load", loaded)
+    event.listen(app.state.engine, "before_cursor_execute", record)
+    try:
+        for version in (8, 2):
+            versions.clear()
+            queries.clear()
+            response = client.post(
+                "/api/site-access/sandbox",
+                json={"siteId": site["id"], "version": version, "preview": True},
+            )
+            assert response.status_code == 200
+            assert len(queries) <= 7
+            assert versions == [version], (versions, len(queries))
+            assert not any("published_site_files" in sql for sql in queries)
+    finally:
+        event.remove(PublishedSiteVersion, "load", loaded)
+        event.remove(app.state.engine, "before_cursor_execute", record)
+
+
+def test_private_asset_query_budget(sandbox_api, project):
+    """Каждый файл проверяет текущую сессию, сайт и проект без отдельных чтений родителя и пользователя."""
+    browser, app = sandbox_api
+    site = publish(browser, project).json()
+    _, assets, _ = open_site(browser, site)
+    with capture_sql(app.state.engine) as statements:
+        response = browser.get(assets + "assets/app.js", headers={"Origin": "null"})
+    assert response.text == "void 0;"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert len(statements) <= 4
+
+
+def test_gallery_thumbnail_is_private_small_and_current(sandbox_api, project):
+    """Миниатюра не открывается анонимно, при снятии с публикации или замене."""
+    client, app = sandbox_api
+    png = io.BytesIO()
+    Image.new("RGB", (1500, 1000), "blue").save(png, "PNG")
+    content = archive(**{"index.html": "ok", "notemora-cover.png": png.getvalue()})
+    site = publish(client, project, content).json()
+    path = f"/api/v1/projects/{project['id']}/sites/{site['id']}"
+    url = path + "/thumbnail?version=1"
+    with capture_sql(app.state.engine) as statements:
+        response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/webp"
+    assert "no-store" in response.headers["cache-control"]
+    assert not any("published_site_files" in s for s in statements)
+    with Image.open(io.BytesIO(response.content)) as image:
+        assert image.width <= 640 and image.height <= 480
+    client.patch(path, json={"public": True})
+    with TestClient(app, base_url=ORIGIN) as outsider:
+        assert outsider.get(url).status_code == 401
+    assert publish(client, project, content, site_id=site["id"]).is_success
+    assert client.get(url).status_code == 404
+    assert client.get(path + "/thumbnail?version=2").status_code == 200
+    assert client.delete(path).is_success
+    assert client.get(path + "/thumbnail?version=2").status_code == 404
+
+
+def test_invalid_cover_keeps_site_available(sandbox_api, project):
+    client, _ = sandbox_api
+    result = publish(client, project, archive(**{"index.html": "ok", "notemora-cover.png": b"bad"}))
+    assert result.is_success
+    assert result.json()["coverPath"] is None
+
+
+def test_public_preview_policy_excludes_widget_and_form_actions(sandbox_api, project):
+    client, app = sandbox_api
+    site = publish(client, project).json()
+    path = f"/api/v1/projects/{project['id']}/sites/{site['id']}"
+    url = client.patch(path, json={"public": True}).json()["publicUrl"]
+    with TestClient(app, base_url=ORIGIN) as outsider:
+        policy = outsider.get(url).headers["content-security-policy"]
+        assert "/api/" not in policy
+        assert "allow-popups" not in policy and "allow-downloads" not in policy
+        assert "form-action 'none'" in policy
+        assert "allow-forms" not in policy
+
+
+def test_thumbnail_before_migration_is_generated_once(sandbox_api, project):
+    """Существующие обложки появляются после обновления без повторной публикации."""
+    from pathlib import Path
+
+    client, app = sandbox_api
+    content = archive(
+        **{
+            "index.html": "ok",
+            "notemora-cover.png": Path("apps/web/public/social-card.png").read_bytes(),
+        }
+    )
+    site = publish(client, project, content).json()
+    path = f"/api/v1/projects/{project['id']}/sites/{site['id']}/thumbnail?version=1"
+    with Session(app.state.engine) as db:
+        db.get(PublishedSiteVersion, (site["id"], 1)).thumbnail = None
+        db.commit()
+    assert client.get(path).status_code == 200
+    with capture_sql(app.state.engine) as queries:
+        assert client.get(path).status_code == 200
+    assert not any("published_site_files" in s for s in queries)

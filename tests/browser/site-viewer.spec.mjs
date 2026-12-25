@@ -54,6 +54,7 @@ async function mockSite(
                 ...(withVersions && {
                   version,
                   latestVersion: 2,
+                  projectId: "demo",
                   versions: [
                     { version: 2, publishedAt: "2026-12-11T13:00:00Z" },
                     { version: 1, publishedAt: "2026-12-10T13:00:00Z" },
@@ -587,4 +588,72 @@ test("выбор версии открывает нужную сборку и с
   await expect(version).toHaveValue("1");
   await version.selectOption("2");
   await expect(frame.getByRole("heading", { name: "Сборка 2" })).toBeVisible();
+});
+
+test("сравнение двух сборок на одном маршруте и возврат", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.addInitScript(() => {
+    if (window === top) localStorage.setItem("notemora.theme", "dark");
+  });
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  for (const n of [1, 2])
+    await expect(
+      page
+        .frameLocator('iframe[title="Версия ' + n + '"]')
+        .getByRole("heading", { name: "Сборка " + n }),
+    ).toBeVisible();
+  await page.route(
+    origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+    (route) =>
+      route.fulfill({
+        json: { added: [], removed: [], changed: ["index.html"], unchanged: 1 },
+      }),
+  );
+  await expect(
+    page
+      .frameLocator('iframe[title="Версия 1"]')
+      .getByRole("button", { name: /Комментарии/ }),
+  ).toBeVisible();
+  for (const n of [1, 2])
+    await expect(
+      page
+        .frameLocator('iframe[title="Версия ' + n + '"]')
+        .locator("[data-review-widget]"),
+    ).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Различия" }).click();
+  await expect(page.getByText("index.html", { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog").locator("canvas")).toBeVisible({
+    timeout: 11000,
+  });
+  await expect(page.getByText(/Красным отмечены/)).toBeVisible();
+  for (const width of [1366, 320]) {
+    await page.setViewportSize({ width, height: width === 320 ? 480 : 820 });
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+    if (
+      process.env.NOTEMORA_SCREENSHOTS &&
+      page.context().browser()?.browserType().name() === "chromium"
+    )
+      await dialog.screenshot({
+        path:
+          process.env.NOTEMORA_SCREENSHOTS + "/dialogs/35-" + width + ".png",
+      });
+  }
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Закрыть" })
+    .click();
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.getByRole("button", { name: "Показать версию 1" }).click();
+  await expect(page.locator('iframe[title="Версия 1"]')).toBeVisible();
+  await expect(page.locator('iframe[title="Версия 2"]')).toBeHidden();
+  await page.getByRole("button", { name: "Закрыть сравнение" }).click();
+  await expect(page.locator("iframe")).toHaveCount(1);
 });

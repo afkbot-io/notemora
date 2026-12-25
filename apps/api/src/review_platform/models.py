@@ -30,7 +30,15 @@ class Base(DeclarativeBase):
     pass
 
 
-class User(Base):
+class Activity:
+    """Время последнего изменения записи, для старых данных возможно отсутствие."""
+
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class User(Activity, Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     email: Mapped[str] = mapped_column(String(254), unique=True)
@@ -49,7 +57,7 @@ class Invitation(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
-class Project(Base):
+class Project(Activity, Base):
     __tablename__ = "projects"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     name: Mapped[str] = mapped_column(String(160))
@@ -64,7 +72,7 @@ class ProjectOrigin(Base):
     origin: Mapped[str] = mapped_column(String(400), primary_key=True, index=True)
 
 
-class Membership(Base):
+class Membership(Activity, Base):
     __tablename__ = "memberships"
     project_id: Mapped[str] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
@@ -75,7 +83,7 @@ class Membership(Base):
     role: Mapped[str] = mapped_column(String(20), default="member")
 
 
-class ParticipantGroup(Base):
+class ParticipantGroup(Activity, Base):
     __tablename__ = "participant_groups"
     __table_args__ = (UniqueConstraint("owner_id", "normalized_name"),)
 
@@ -85,7 +93,7 @@ class ParticipantGroup(Base):
     normalized_name: Mapped[str] = mapped_column(String(360))
 
 
-class GroupMember(Base):
+class GroupMember(Activity, Base):
     __tablename__ = "participant_group_members"
     __table_args__ = (CheckConstraint("role IN ('guest', 'member')"),)
 
@@ -98,7 +106,7 @@ class GroupMember(Base):
     role: Mapped[str] = mapped_column(String(20))
 
 
-class ProjectGroup(Base):
+class ProjectGroup(Activity, Base):
     __tablename__ = "project_group_access"
     __table_args__ = (CheckConstraint("role IN ('guest', 'member')"),)
 
@@ -181,7 +189,7 @@ class LoginAttempt(Base):
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class SiteFolder(Base):
+class SiteFolder(Activity, Base):
     __tablename__ = "site_folders"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     project_id: Mapped[str] = mapped_column(
@@ -193,7 +201,8 @@ class SiteFolder(Base):
     name: Mapped[str] = mapped_column(String(160))
 
 
-class PublishedSite(Base):
+class PublishedSite(Activity, Base):
+    cover_path: Mapped[str | None] = mapped_column(String(32))
     __tablename__ = "published_sites"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     project_id: Mapped[str] = mapped_column(
@@ -207,10 +216,16 @@ class PublishedSite(Base):
     version: Mapped[int] = mapped_column(Integer)
     spa: Mapped[bool] = mapped_column(Boolean)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    creator_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    share_id: Mapped[str | None] = mapped_column(String(36), unique=True)
+    duration_days: Mapped[int] = mapped_column(Integer, server_default="30")
+
+    def active(self) -> bool:
+        return self.expires_at is None or self.expires_at > utcnow()
 
 
-class SiteReview(Base):
+class SiteReview(Activity, Base):
     __tablename__ = "site_reviews"
     __table_args__ = (
         Index(
@@ -231,6 +246,7 @@ class SiteReview(Base):
 
 
 class PublishedSiteVersion(Base):
+    thumbnail: Mapped[bytes | None] = mapped_column(deferred=True)
     __tablename__ = "published_site_versions"
     site_id: Mapped[str] = mapped_column(
         ForeignKey("published_sites.id", ondelete="CASCADE"), primary_key=True

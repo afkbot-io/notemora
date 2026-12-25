@@ -83,10 +83,22 @@ def test_notification_is_private_and_disappears_when_group_access_is_removed(api
     assert member.get("/api/notifications", params={"projectId": other["id"]}).json() == []
     assert [row["kind"] for row in rows] == ["comment", "assigned"]
     assert all(row["threadId"] == item["id"] and row["readAt"] is None for row in rows)
+    work = member.get("/api/notifications/work").json()["items"]
+    assert [row["threadId"] for row in work] == [item["id"]]
+    assert work[0]["assigned"] and work[0]["participated"] and work[0]["unread"] == 2
     action = f"/api/notifications/{rows[0]['id']}/read"
     assert admin.post(action).status_code == 404
     assert member.post(action).status_code == 204
     assert member.get("/api/notifications").json()[0]["readAt"]
+    mention = {"requestId": str(uuid4()), "body": "Посмотрите", "mentionId": user_id}
+    assert admin.post(thread + "/comments", json=mention).status_code == 201
+    assert admin.post(thread + "/comments", json=mention).status_code == 201
+    assert (
+        member.get("/api/notifications/work?category=mentioned").json()["items"][0]["unread"] == 2
+    )
+    assert member.post(f"/api/notifications/work/{item['id']}/read").status_code == 204
+    assert not member.get("/api/notifications/work?category=unread").json()["items"]
     assert admin.delete(f"{members}/{user_id}").status_code == 204
     assert member.get("/api/notifications").json() == []
     assert member.post(action).status_code == 404
+    assert member.get("/api/notifications/work").json()["items"] == []

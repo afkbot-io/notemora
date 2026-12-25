@@ -10,11 +10,9 @@ from .auth import (
     Principal,
     authenticate,
     db_session,
-    project_role,
-    require_project_team,
-    require_scope,
 )
-from .models import Project, PublishedSite, SiteFolder
+from .catalog_access import lock_catalog, project_catalog_access, publisher
+from .models import PublishedSite, SiteFolder
 from .schemas import ShortText, Wire
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/site-folders")
@@ -31,34 +29,6 @@ class FolderUpdate(Wire):
     parent_id: UUID | None = None
 
 
-def project_catalog_access(db: Session, principal: Principal, project_id: str) -> None:
-    if principal.credential.kind == "widget":
-        raise HTTPException(403, "Каталог сайтов доступен в кабинете или по PAT")
-    project_role(db, principal, project_id)
-    if "sites:publish" not in principal.credential.scopes:
-        require_scope(principal, "comments:read")
-
-
-def lock_catalog(db: Session, project_id: str) -> None:
-    """Сериализует публикации, изменение дерева и перемещение сайтов."""
-    if db.scalar(select(Project.id).where(Project.id == project_id).with_for_update()) is None:
-        raise HTTPException(404, "Проект недоступен")
-
-
-def site_folder(db: Session, project_id: str, folder_id: UUID | None) -> str | None:
-    if folder_id is None:
-        return None
-    row = db.get(SiteFolder, str(folder_id))
-    if row is None or row.project_id != project_id:
-        raise HTTPException(404, "Папка недоступна")
-    return row.id
-
-
-def publisher(db: Session, principal: Principal, project_id: str) -> None:
-    require_scope(principal, "sites:publish")
-    require_project_team(project_role(db, principal, project_id))
-
-
 def folder_json(folder: SiteFolder) -> dict:
     return {"id": folder.id, "parentId": folder.parent_id, "name": folder.name}
 
@@ -68,7 +38,7 @@ def project_folders(db: Session, project_id: str) -> list[SiteFolder]:
         db.scalars(
             select(SiteFolder)
             .where(SiteFolder.project_id == project_id)
-            .order_by(SiteFolder.name, SiteFolder.id)
+            .order_by(SiteFolder.updated_at.desc().nulls_last(), SiteFolder.name, SiteFolder.id)
         )
     )
 

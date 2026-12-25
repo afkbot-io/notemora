@@ -1,16 +1,22 @@
 """Проекты, членство и приглашения в независимый сервис."""
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, literal, select, update
+from sqlalchemy import delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from .account_schemas import (
+    UserCreate,
+    UserRoleUpdate,
+    UserState,
+)
 from .auth import (
     Principal,
     authenticate,
     cabinet,
     create_invitation,
     db_session,
+    lock_project_access,
     owner,
     project_role,
     require_project_team,
@@ -18,15 +24,13 @@ from .auth import (
 )
 from .group_access import effective_memberships, effective_role
 from .models import Credential, Invitation, Membership, Project, ProjectOrigin, Thread, User
-from .roles import can_manage_project
-from .schemas import (
+from .project_schemas import (
     MemberCreate,
     MemberRoleUpdate,
     ProjectCreate,
-    UserCreate,
-    UserRoleUpdate,
-    UserState,
 )
+from .roles import can_manage_project
+from .time import utcnow
 
 router = APIRouter(prefix="/api")
 
@@ -41,7 +45,11 @@ def projects(principal: Principal = Depends(authenticate), db: Session = Depends
     query = (
         select(Project, role, ProjectOrigin.origin)
         .outerjoin(ProjectOrigin)
-        .order_by(Project.name, Project.id, ProjectOrigin.origin)
+        .order_by(
+            func.coalesce(Project.updated_at, Project.created_at).desc(),
+            Project.id,
+            ProjectOrigin.origin,
+        )
     )
     if not principal.user.owner:
         access = effective_memberships.c
@@ -83,6 +91,7 @@ def edit_project(
     project = db.get(Project, project_id, with_for_update=True)
     role = project_role(db, principal, project_id)
     require_project_team(role)
+    project.updated_at = utcnow()
     project.name = body.name
 
     db.execute(delete(ProjectOrigin).where(ProjectOrigin.project_id == project_id))
@@ -90,16 +99,6 @@ def edit_project(
         db.add(ProjectOrigin(project_id=project_id, origin=origin))
     db.commit()
     return project_json(project, role, body.origins)
-
-
-def lock_project_access(db: Session, principal: Principal, project_id: str) -> Project:
-    """Сериализует изменения членства и проверяет полномочия после получения блокировки."""
-    project = db.get(Project, project_id, with_for_update=True)
-    if project is None:
-        raise HTTPException(404, "Проект недоступен")
-    if project_role(db, principal, project_id) != "owner":
-        raise HTTPException(403, "Нужны права администратора проекта")
-    return project
 
 
 @router.delete("/projects/{project_id}", status_code=204)
@@ -152,7 +151,7 @@ def members(
             Membership, (Membership.user_id == User.id) & (Membership.project_id == project_id)
         )
         .where(access.project_id == project_id)
-        .order_by(User.name, User.id)
+        .order_by(func.coalesce(access.activity, User.updated_at, User.created_at).desc(), User.id)
     )
     return [project_member_json(user, role, direct_role) for user, direct_role, role in rows]
 
@@ -173,7 +172,8 @@ def add_member(
         insert(Membership)
         .values(project_id=project_id, user_id=user.id, role=body.role)
         .on_conflict_do_update(
-            index_elements=[Membership.project_id, Membership.user_id], set_={"role": body.role}
+            index_elements=[Membership.project_id, Membership.user_id],
+            set_={"role": body.role, "updated_at": utcnow()},
         )
     )
     if not can_manage_project(body.role):
@@ -226,7 +226,12 @@ def remove_member(
 
 @router.get("/users")
 def users(principal: Principal = Depends(owner), db: Session = Depends(db_session)):
-    return [user_json(row) for row in db.scalars(select(User).order_by(User.created_at))]
+    return [
+        user_json(row)
+        for row in db.scalars(
+            select(User).order_by(func.coalesce(User.updated_at, User.created_at).desc(), User.id)
+        )
+    ]
 
 
 @router.post("/users", status_code=201)

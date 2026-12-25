@@ -1,8 +1,7 @@
-"""Список обсуждений не делает отдельный запрос на автора и снимки каждого сообщения."""
-
-from sqlalchemy import event
+"""Ограничения количества обращений к PostgreSQL для основных операций."""
 
 from .conftest import new_comment
+from .sql_capture import capture_sql
 
 
 def test_thread_list_batches_comments_authors_and_images(api, project):
@@ -12,18 +11,10 @@ def test_thread_list_batches_comments_authors_and_images(api, project):
         body = new_comment()
         body["anchor"]["key"] = "block-" + str(index)
         client.post(path, json=body)
-    statements = []
-
-    def record(connection, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    event.listen(app.state.engine, "before_cursor_execute", record)
-    try:
+    with capture_sql(app.state.engine) as statements:
         result = client.get(path)
         assert len(result.json()["threads"]) == 10
         assert len(statements) <= 8
-    finally:
-        event.remove(app.state.engine, "before_cursor_execute", record)
 
 
 def test_project_list_batches_membership_and_origins(api):
@@ -37,20 +28,50 @@ def test_project_list_batches_membership_and_origins(api):
             },
         )
         assert created.status_code == 201
-    statements = []
-
-    def record(connection, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    event.listen(app.state.engine, "before_cursor_execute", record)
-    try:
+    with capture_sql(app.state.engine) as statements:
         response = client.get("/api/projects")
-    finally:
-        event.remove(app.state.engine, "before_cursor_execute", record)
 
     assert response.status_code == 200
     rows = response.json()
-    assert [row["name"] for row in rows] == [f"Проект {index:02}" for index in range(12)]
-    assert rows[-1]["origins"] == ["https://example.test", "https://preview11.example.test"]
+    assert [row["name"] for row in rows] == [f"Проект {index:02}" for index in reversed(range(12))]
+    assert rows[0]["origins"] == ["https://example.test", "https://preview11.example.test"]
     assert {row["role"] for row in rows} == {"owner"}
     assert len(statements) <= 4
+
+
+def test_message_batches_locks_and_reuses_inserted_operation(api, project):
+    """Два вложения блокируются одним запросом, новая операция не перечитывается."""
+    import io
+
+    from PIL import Image
+
+    client, app = api
+    path = f"/api/v1/projects/{project['id']}"
+    data = io.BytesIO()
+    Image.new("RGB", (20, 20)).save(data, "PNG")
+    files = [
+        client.post(
+            path + "/attachments", files={"file": ("shot.png", data.getvalue(), "image/png")}
+        ).json()["id"]
+        for _ in range(2)
+    ]
+    payload = new_comment() | {"attachmentIds": files, "captureState": "captured"}
+    with capture_sql(app.state.engine) as statements:
+        result = client.post(path + "/threads", json=payload)
+    assert result.is_success
+    assert {a["id"] for a in result.json()["comments"][0]["attachments"]} == set(files)
+    locks = [sql for sql in statements if "FROM attachments" in sql and "FOR UPDATE" in sql]
+    reads = [sql for sql in statements if "FROM operations" in sql]
+    assert len(statements) <= 13
+    assert (len(locks), len(reads)) == (1, 0), len(statements)
+    repeated = client.post(path + "/threads", json=payload)
+    assert repeated.json() == result.json()
+
+
+def test_warm_session_checks_user_and_credential_in_one_query(api):
+    """Каждый запрос заново проверяет статус пользователя и сессии без второго обращения к БД."""
+    client, app = api
+    assert client.get("/api/auth/me").is_success
+    with capture_sql(app.state.engine) as statements:
+        assert client.get("/api/auth/me").is_success
+    assert len(statements) == 1

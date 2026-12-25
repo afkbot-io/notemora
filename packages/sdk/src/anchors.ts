@@ -1,5 +1,6 @@
 import type { ReviewAnchor } from "./contracts";
 
+const clips = /^(auto|scroll|hidden|clip)$/;
 const shadowBoundary = " >>> ";
 const maxSelectorLength = 1500;
 
@@ -152,23 +153,28 @@ export function visibleRect(node: Element) {
     top = Math.max(0, box.top),
     right = Math.min(innerWidth, box.right),
     bottom = Math.min(innerHeight, box.bottom);
-  let parent = renderedParent(node);
-  while (parent) {
+  if (right <= left || bottom <= top) return null;
+  for (
+    let parent = renderedParent(node);
+    parent;
+    parent = renderedParent(parent)
+  ) {
     const style = getComputedStyle(parent);
+    const clipX = clips.test(style.overflowX);
+    const clipY = clips.test(style.overflowY);
+    if (!clipX && !clipY) continue;
     const rect = parent.getBoundingClientRect();
-    if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) {
+    if (clipX) {
       left = Math.max(left, rect.left);
       right = Math.min(right, rect.right);
     }
-    if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
+    if (clipY) {
       top = Math.max(top, rect.top);
       bottom = Math.min(bottom, rect.bottom);
     }
-    parent = renderedParent(parent);
+    if (right <= left || bottom <= top) return null;
   }
-  return right > left && bottom > top
-    ? { left, top, width: right - left, height: bottom - top }
-    : null;
+  return { left, top, width: right - left, height: bottom - top };
 }
 
 /** URL без query/fragment: токены и параметры форм не становятся частью комментария. */

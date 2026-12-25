@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import { meSchema, message, request, setCsrf } from "./api";
 import type { Me } from "./api";
 import { Notice } from "./ui";

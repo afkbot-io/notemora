@@ -18,6 +18,7 @@
 !packages/mcp/**
 !scripts/
 !scripts/copy-sdk.mjs
+!scripts/check-entry.mjs
 **/node_modules
 **/dist
 **/__pycache__

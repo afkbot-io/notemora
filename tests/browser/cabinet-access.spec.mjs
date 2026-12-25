@@ -44,10 +44,23 @@ test.beforeEach(async ({ context }) => {
       [`/api/projects/${projectId}/members`]: [],
       "/api/notifications": [],
       "/api/groups": [],
+      "/api/users": [],
+      "/api/notifications/work": { items: [], nextOffset: null },
+      [`/api/v1/projects/${projectId}/threads`]: {
+        threads: [],
+        nextCursor: null,
+      },
     };
     if (path in responses) return route.fulfill({ json: responses[path] });
     const asset =
-      path.startsWith("/assets/") || path.endsWith(".md")
+      path.startsWith("/assets/") ||
+      [
+        "/manifest.webmanifest",
+        "/sw.js",
+        "/favicon.svg",
+        "/apple-touch-icon.png",
+      ].includes(path) ||
+      path.endsWith(".md")
         ? path.slice(1)
         : "index.html";
     return route.fulfill({
@@ -68,7 +81,7 @@ test("администратор удаляет проект после подт
     deleted = true;
     return route.fulfill({ status: 204 });
   });
-  await page.goto(`${origin}/projects`);
+  await page.goto(`${origin}/projects?project=${projectId}`);
   await page.getByRole("button", { name: "Удалить проект" }).click();
   const confirm = page.getByRole("dialog", { name: "Удалить проект" });
   await expect(confirm.getByText(/сайты и обсуждения/i)).toBeVisible();
@@ -78,6 +91,7 @@ test("администратор удаляет проект после подт
     page.getByRole("heading", { name: "Нет проектов" }),
   ).toBeVisible();
   expect(deleted).toBe(true);
+  await expect(page).toHaveURL(`${origin}/projects`);
 });
 
 test("обсуждения сгруппированы по сайтам и фильтруются по ответственному", async ({
@@ -159,11 +173,13 @@ test("обсуждения сгруппированы по сайтам и фи�
   await expect(
     list.getByRole("button", { name: /Цена.*Алексей/ }),
   ).toBeVisible();
+  await page.getByRole("button", { name: /^Фильтры/ }).click();
   await page
     .getByRole("combobox", { name: "Фильтр по ответственному" })
     .selectOption(alex.id);
   await expect(page).toHaveURL(new RegExp(`assignee=${alex.id}`));
   await page.reload();
+  await page.getByRole("button", { name: /^Фильтры/ }).click();
   await expect(
     page.getByRole("combobox", { name: "Фильтр по ответственному" }),
   ).toHaveValue(alex.id);
@@ -192,7 +208,7 @@ test("действия на карточке проекта помещаются
 }) => {
   await page.setViewportSize({ width: 320, height: 850 });
   await page.goto(origin);
-  await page.getByText("Проекты", { exact: true }).click();
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
   const projectCard = page
     .getByRole("article")
     .filter({ hasText: project.name });
@@ -208,11 +224,13 @@ test("действия на карточке проекта помещаются
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
   }
-  await projectCard.getByRole("button", { name: "Сайты" }).click();
+  await page.getByRole("link", { name: "Сайты" }).click();
   await expect(
     page.getByRole("heading", { name: "Сайты", exact: true }),
   ).toBeVisible();
-  await expect(page.getByLabel("Проект")).toHaveValue(projectId);
+  await expect(
+    page.getByRole("combobox", { name: "Проект", exact: true }),
+  ).toHaveValue(projectId);
   await page.goBack();
   await expect(projectCard).toBeVisible();
 });
@@ -356,6 +374,7 @@ test("загрузка ZIP в кабинете сразу публикует с�
     mimeType: "application/zip",
     buffer: Buffer.from("test fixture"),
   });
+  await expect(dialog.getByText("demo.zip", { exact: true })).toBeVisible();
   await dialog.getByLabel("Использовать index.html для маршрутов SPA").check();
   const submitted = page.waitForRequest(
     (request) => request.url() === path && request.method() === "POST",
@@ -369,6 +388,32 @@ test("загрузка ZIP в кабинете сразу публикует с�
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("link", { name })).toHaveAttribute("href", url);
   await expect(page.getByRole("status")).toHaveText("Сайт опубликован.");
+  await page.route(path + "/" + id, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ durationDays: 0 });
+    return route.fulfill({
+      json: {
+        id,
+        projectId,
+        name,
+        version: 1,
+        spa: true,
+        url,
+        publishedAt: "2026-12-09T10:00:00Z",
+        durationDays: 0,
+        expiresAt: null,
+      },
+    });
+  });
+  await page.getByLabel("Действия с сайтом «Прототип»").click();
+  await page.getByRole("button", { name: "Изменить срок" }).click();
+  await dialog.getByLabel("Бессрочно").check();
+  await dialog.getByRole("button", { name: "Сохранить" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("link", { name }) }),
+  ).toContainText("Бессрочно");
 });
 
 test("администратор меняет роль другого участника", async ({ page }) => {
@@ -523,12 +568,12 @@ test("член команды может публиковать сайты и м
   await expect(
     page.getByRole("button", { name: "Опубликовать ZIP" }),
   ).toBeEnabled();
-  await page.getByRole("link", { name: "Проекты", exact: true }).click();
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
   await expect(page.getByRole("button", { name: "Настроить" })).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Создать проект" }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Участники" }).click();
+  await page.getByRole("link", { name: "Участники" }).click();
   await expect(page.getByText("Коллега", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Сменить роль" })).toHaveCount(
     0,
@@ -571,7 +616,7 @@ test("администратор проекта меняет роль гостя
     return route.fulfill({ json: { ...guest, role } });
   });
   await page.goto(`${origin}/projects`);
-  await page.getByRole("button", { name: "Участники" }).click();
+  await page.getByRole("link", { name: "Участники" }).click();
   const dialog = page.getByRole("dialog");
   const editor = page.getByRole("listitem").filter({ hasText: guest.email });
   await expect(editor.locator(".badge")).toHaveText("Гость");
@@ -767,6 +812,7 @@ test("проект из левого меню сохраняется между 
       .getByRole("main")
       .getByRole("combobox", { name: "Проект", exact: true }),
   ).toHaveCount(0);
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
   await page.getByRole("link", { name: "Участники", exact: true }).click();
   await expect(
     page.getByText("Второй участник", { exact: true }),
@@ -774,8 +820,14 @@ test("проект из левого меню сохраняется между 
   await expect(page.getByText("Первый участник", { exact: true })).toHaveCount(
     0,
   );
-  await page.getByRole("link", { name: "Уведомления", exact: true }).click();
-  await expect(page.getByText("Уведомлений пока нет")).toBeVisible();
+  await page.route(api + "/notifications/work?**", (route) =>
+    route.fulfill({ json: { items: [], nextOffset: null } }),
+  );
+  await page.getByRole("link", { name: "Моя работа" }).click();
+  await page.getByLabel("Область работы").selectOption("project");
+  await expect(page.getByText("Нет обсуждений по этому фильтру")).toBeVisible();
+  await page.goto(origin + "/notifications?project=" + other.id);
+  await expect(page.getByText("Все уведомления прочитаны")).toBeVisible();
   await page.reload();
   await expect(picker).toHaveValue(other.id);
   await page.goto(origin + "/sites");
@@ -830,7 +882,7 @@ test("группа создаётся в каталоге и подключае�
   await expect(
     page.getByRole("button", { name: "Подключить группу" }),
   ).toHaveCount(0);
-  await page.getByRole("link", { name: "Проекты", exact: true }).click();
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
   await page.getByRole("button", { name: "Подключить группу" }).click();
   await dialog
     .getByRole("combobox", { name: "Группа", exact: true })
@@ -941,3 +993,702 @@ test("обсуждения разных сайтов сохраняют общи
     "Обсуждение по ссылке",
   ]);
 });
+
+test("При недоступном проекте нельзя случайно опубликовать сайт в другом", async ({
+  page,
+}) => {
+  await page.goto(origin + "/sites?project=removed");
+  await expect(
+    page.getByText("Проект недоступен", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Опубликовать ZIP" }),
+  ).toHaveCount(0);
+  await page
+    .getByRole("combobox", { name: "Проект", exact: true })
+    .selectOption(projectId);
+  await expect(
+    page.getByRole("button", { name: "Опубликовать ZIP" }),
+  ).toBeVisible();
+});
+test("Статус сообщения сохраняется при перезагрузке", async ({ page }) => {
+  await page.goto(origin);
+  const control = page.getByRole("combobox", { name: "Статус комментария" });
+  const sent = page.waitForRequest(
+    (request) => new URL(request.url()).searchParams.get("status") === "fixed",
+  );
+  await control.selectOption("fixed");
+  await sent;
+  await page.reload();
+  await expect(control).toHaveValue("fixed");
+});
+
+test("моя работа объединяет события и открывает нужное обсуждение", async ({
+  page,
+}) => {
+  const threadId = "33333333-3333-4333-8333-333333333333";
+  const item = {
+    threadId,
+    projectId,
+    projectName: "Пример",
+    owned: true,
+    preview: "Нужно указать валюту",
+    assigned: true,
+    participated: true,
+    mentioned: true,
+    unread: 2,
+    title: "Цена",
+    latest: "2026-12-01T10:00:00Z",
+    reviewId: null,
+    siteName: "Корзина",
+    siteVersion: 2,
+  };
+  await page.route(origin + "/api/notifications/work?**", (route) =>
+    route.fulfill({ json: { items: [item], nextOffset: null } }),
+  );
+  await page.route(
+    origin + "/api/notifications/work/" + threadId + "/read",
+    (route) => route.fulfill({ status: 204 }),
+  );
+  await page.goto(origin + "/my-work");
+  await expect(page.getByRole("link", { name: "Цена" })).toHaveAttribute(
+    "href",
+    "/?project=" + projectId + "&thread=" + threadId,
+  );
+  await page.getByRole("button", { name: "Прочитано" }).click();
+  await expect(page.getByText("Новых: 2")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Цена" })).toBeVisible();
+});
+
+test("настройки, новая навигация и сохранение темы", async ({ page }) => {
+  await page.goto(origin + "/sites");
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  await page.getByRole("link", { name: "Оформление" }).click();
+  await page.getByRole("button", { name: "Тёмная", exact: true }).click();
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Светлая", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "Создать проект" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Новый проект" }),
+  ).toBeVisible();
+});
+
+for (const theme of ["light", "dark"])
+  test(
+    "фитнес интерфейса и галереи " + theme,
+    async ({ page, browserName }) => {
+      test.setTimeout(90000);
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.addInitScript((value) => {
+        if (window === top) localStorage.setItem("notemora.theme", value);
+      }, theme);
+      const sites = ["Витрина", "Заказ", "Доставка", "Профиль"].map(
+        (name, i) => ({
+          name,
+          id: "site" + i,
+          projectId,
+          version: i + 1,
+          spa: false,
+          url: origin + "/site/" + i,
+          publishedAt: "2026-01-02T00:00:00Z",
+          expiresAt: null,
+          creator: { id: "owner", name: "Анна Волкова" },
+          owner: { id: "owner", name: "Анна Волкова" },
+        }),
+      );
+      const path = origin + "/api/v1/projects/" + projectId + "/sites";
+      await page.route(path, (r) => r.fulfill({ json: sites }));
+      await page.route(origin + "/api/site-access/sandbox", (r) => {
+        const data = r.request().postDataJSON();
+        expect(data.preview).toBe(true);
+        return r.fulfill({
+          json: { url: origin + "/preview?__notemora_view=" + data.siteId },
+        });
+      });
+      await page.route(origin + "/preview?**", (r) => {
+        const index = Number(r.request().url().slice(-1));
+        return r.fulfill({
+          contentType: "text/html; charset=utf-8",
+          body: `<style>body{background:${["#e1efe4", "#efe3db", "#dbe7fd", "#efeaff"][index]};padding:8%;color:#213044;font:32px sans-serif}</style> N / Studio <h1>${sites[index].name}</h1>Коллекция 2026`,
+        });
+      });
+      async function shot(name) {
+        if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+          await page.screenshot({
+            path:
+              process.env.NOTEMORA_SCREENSHOTS +
+              "/" +
+              name +
+              "-" +
+              theme +
+              ".png",
+          });
+      }
+      for (const route of [
+        "",
+        "my-work",
+        "projects",
+        "people",
+        "groups",
+        "accounts",
+        "tokens",
+        "appearance",
+        "sites",
+      ]) {
+        await page.goto(origin + "/" + route + "?project=" + projectId);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        await expect(page.locator("h1").first()).toBeVisible();
+        await expect(page.getByText(/^Загружаем/)).toHaveCount(0);
+        await expect(page.locator("html")).toHaveCSS(
+          "background-color",
+          theme === "light" ? "rgb(245, 247, 251)" : "rgb(17, 21, 29)",
+        );
+        await expect(page.getByRole("alert")).toHaveCount(0);
+        if (route === "sites")
+          await expect(page.locator(".site-row")).toHaveCount(4);
+        for (const width of [320, 390, 1440, 1800]) {
+          await page.setViewportSize({ width, height: 900 });
+          const overflow = await page.evaluate(
+            () => document.documentElement.scrollWidth - innerWidth,
+          );
+          expect(overflow, route + "/" + width).toBeLessThanOrEqual(1);
+          const nested = await page
+            .locator(".app-layout *")
+            .evaluateAll((nodes) =>
+              nodes
+                .filter((node) => {
+                  const style = getComputedStyle(node);
+                  return (
+                    node.clientHeight > 0 &&
+                    node.scrollHeight > node.clientHeight + 1 &&
+                    ["auto", "scroll"].includes(style.overflowY) &&
+                    !node.matches("input,textarea,select")
+                  );
+                })
+                .map((node) => node.className),
+            );
+          expect(nested, route + "/" + width).toEqual([]);
+          const alignment = await page
+            .locator(
+              ".sidebar .nav-item,.sidebar button,.folder-actions button",
+            )
+            .evaluateAll((nodes) =>
+              nodes.every((node) => {
+                const icon = node.querySelector("svg");
+                if (!icon || !icon.clientWidth) return true;
+                const mid = (el) =>
+                  el.getBoundingClientRect().top +
+                  el.getBoundingClientRect().height / 2;
+                return Math.abs(mid(node) - mid(icon)) <= 1;
+              }),
+            );
+          expect(alignment, route + "/" + width).toBe(true);
+          if (route === "sites" && width >= 1440) {
+            const count = await page
+              .locator(".site-row")
+              .evaluateAll(
+                (rows) =>
+                  rows.filter((r) => r.offsetTop === rows[0].offsetTop).length,
+              );
+            expect(count).toBe(width === 1440 ? 3 : 4);
+          }
+          if (width === 1440 || width === 390)
+            await shot((route || "threads") + width);
+        }
+      }
+      const menu = page
+        .getByRole("button", { name: /Действия с сайтом/ })
+        .first();
+      await menu.click();
+      await page.getByText("Изменить срок", { exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      const check = dialog.getByRole("checkbox", { name: "Бессрочно" });
+      await check.check();
+      expect(
+        await check.evaluate((input) =>
+          Math.abs(
+            input.parentElement.getBoundingClientRect().top -
+              input.getBoundingClientRect().top,
+          ),
+        ),
+      ).toBeLessThan(12);
+      if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+        await dialog.screenshot({
+          path: process.env.NOTEMORA_SCREENSHOTS + "/modal-" + theme + ".png",
+        });
+      await page.keyboard.press("Escape");
+      await menu.click();
+      await page
+        .getByRole("button", { name: "Открыть публичный доступ" })
+        .click();
+      await page.route(path + "/site0", (r) => {
+        expect(r.request().postDataJSON()).toEqual({ public: true });
+        return r.fulfill({
+          json: {
+            ...sites[0],
+            publicUrl: origin + "/?__notemora_view=fixture",
+          },
+        });
+      });
+      await dialog
+        .getByRole("button", { name: "Открыть публичный доступ" })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "Копировать публичную ссылку" }),
+      ).toBeVisible();
+      expect(errors).toEqual([]);
+    },
+  );
+
+for (const theme of ["light", "dark"])
+  test("контраст текста и формы авторизации " + theme, async ({ page }) => {
+    await page.addInitScript((value) => {
+      if (top === window) localStorage.setItem("notemora.theme", value);
+    }, theme);
+    await page.route(origin + "/api/auth/keycloak", (r) =>
+      r.fulfill({ json: { enabled: false } }),
+    );
+    for (const [path, name] of [
+      ["authorize?origin=" + project.origins[0], "Вход в комментарии"],
+      ["activate", "Активация"],
+      ["", "Вход"],
+    ]) {
+      if (!path)
+        await page.route(origin + "/api/auth/me", (r) =>
+          r.fulfill({ status: 401 }),
+        );
+      await page.goto(origin + "/" + path);
+      await expect(
+        page.getByRole("heading", { name, exact: true }),
+      ).toBeVisible();
+      if (!path) await expect(page.getByLabel("Email")).toBeVisible();
+      for (const width of [320, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth - innerWidth,
+          ),
+          path,
+        ).toBeLessThanOrEqual(1);
+      }
+    }
+    const ratios = await page.evaluate(() => {
+      const styles = getComputedStyle(document.documentElement);
+      function luminance(key) {
+        const rgb = styles
+          .getPropertyValue("--" + key)
+          .trim()
+          .slice(1);
+        const parts = (
+          rgb.length === 3 ? rgb.replace(/./g, "$&$&") : rgb
+        ).match(/../g);
+        return parts.reduce((value, hex, i) => {
+          const channel = parseInt(hex, 16) / 255;
+          return (
+            value +
+            [0.2126, 0.7152, 0.0722][i] *
+              (channel <= 0.04045
+                ? channel / 12.92
+                : ((channel + 0.055) / 1.055) ** 2.4)
+          );
+        }, 0);
+      }
+      return [
+        ["ink", "canvas"],
+        ["copy", "surface"],
+        ["accent", "selected"],
+        ["muted", "surface"],
+        ["error", "negative"],
+        ["success", "positive"],
+        ["on-solid", "solid"],
+      ].map(([fg, bg]) => {
+        const a = luminance(fg),
+          b = luminance(bg);
+        return [fg, (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)];
+      });
+    });
+    for (const [fg, ratio] of ratios)
+      expect(ratio, fg).toBeGreaterThanOrEqual(4.5);
+  });
+
+test("размещение действий, обложка, поиск и прокрутка", async ({ page }) => {
+  const sites = Array.from({ length: 10 }, (_, i) => ({
+    name: "Витрина " + i,
+    id: "s" + i,
+    projectId,
+    version: 1,
+    spa: false,
+    url: origin + "/site/" + i,
+    publishedAt: "2026-01-02T00:00:00Z",
+    expiresAt: null,
+  }));
+  await page.route(origin + "/api/v1/projects/" + projectId + "/sites", (r) =>
+    r.fulfill({ json: sites }),
+  );
+  await page.route(origin + "/api/site-access/sandbox", (r) =>
+    r.fulfill({
+      json: {
+        url: origin + "/?__notemora_view=x",
+        coverUrl: origin + "/__notemora/content/x/notemora-cover.png",
+      },
+    }),
+  );
+  await page.route(origin + "/__notemora/content/x/notemora-cover.png", (r) =>
+    r.fulfill({
+      path: fileURLToPath(
+        new URL("../../apps/web/public/social-card.png", import.meta.url),
+      ),
+    }),
+  );
+  await page.goto(origin + "/sites");
+  const tree = page.getByRole("navigation", { name: "Папки сайтов" });
+  await expect(tree.getByRole("button", { name: "Новая папка" })).toBeVisible();
+  await expect(page.locator(".sidebar-footer").getByRole("link")).toHaveCount(
+    2,
+  );
+  await expect(page.locator(".thumb img").first()).toBeVisible();
+  await expect(page.locator(".thumb iframe")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.getByText("Опубликовать ZIP", { exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.locator("html")).toHaveCSS("overflow-y", "hidden");
+  await expect(page.getByText(/notemora-cover.png/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Доступ агенту", exact: true }).click();
+  await page
+    .getByRole("searchbox", { name: "Поиск токенов" })
+    .fill("Отсутствует");
+  await expect(page.getByText("Токены не найдены")).toBeVisible();
+  await page.getByRole("link", { name: "Моя работа" }).click();
+  const searched = page.waitForRequest(
+    (r) => new URL(r.url()).searchParams.get("search") === "Доставка",
+  );
+  await page
+    .getByRole("searchbox", { name: "Поиск в моей работе" })
+    .fill("Доставка");
+  await searched;
+});
+
+test("геометрия диалогов на коротком экране и на компьютере", async ({
+  page,
+  browserName,
+}) => {
+  test.setTimeout(110000);
+  const member = {
+    id: "colleague",
+    name: "Имя".repeat(25),
+    email: "user@example.test",
+    active: true,
+    owner: false,
+    state: "active",
+    role: "member",
+  };
+  const group = {
+    id: "designers",
+    name: "Дизайн",
+    role: "guest",
+    editable: true,
+    memberCount: 1,
+    projectCount: 1,
+  };
+  const site = {
+    id: "prototype",
+    name: "Прототип".repeat(12),
+    projectId,
+    version: 1,
+    folderId: "folder",
+    spa: false,
+    url: origin + "/site/1",
+    publishedAt: "2026-01-02T00:00:00Z",
+    expiresAt: null,
+  };
+  const base = "/api/v1/projects/" + projectId;
+  const review = {
+    id: projectId,
+    name: "Проверка",
+    siteId: site.id,
+    siteName: site.name,
+    siteUrl: site.url,
+    siteVersion: 1,
+    startedVersion: 1,
+    createdAt: site.publishedAt,
+    closedAt: null,
+  };
+  const data = {
+    "/api/users": [
+      member,
+      { ...member, id: "invited", active: false, state: "invited" },
+    ],
+    "/api/users/invited/invitation": { activationToken: "fixture" },
+    "/api/groups": [group],
+    "/api/groups/designers/members": [member],
+    ["/api/projects/" + projectId + "/groups"]: [
+      group,
+      { ...group, id: "other", name: "Маркетинг", role: null },
+    ],
+    ["/api/projects/" + projectId + "/members"]: [member],
+    [base + "/sites"]: [site],
+    [base + "/site-folders"]: [
+      { id: "folder", parentId: null, name: "Каталог" },
+    ],
+    [base + "/reviews"]: { items: [review], nextOffset: null },
+    [base + "/reviews/" + projectId]: review,
+    "/api/site-access/sandbox": {},
+  };
+  await page.route(origin + "/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/tokens" && route.request().method() === "POST")
+      return route.fulfill({ json: { ...token, secret: "fixture" } });
+    return path in data
+      ? route.fulfill({ json: data[path] })
+      : route.fallback();
+  });
+  const dialog = page.getByRole("dialog");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  let index = 0;
+  async function check(name) {
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAccessibleName(/.+/);
+    await expect(
+      dialog.getByRole("button", { name: "Закрыть", exact: true }),
+    ).toBeVisible();
+    index++;
+    for (const width of [320, 1366]) {
+      await page.setViewportSize({ width, height: width === 320 ? 480 : 820 });
+      const result = await dialog.evaluate((d) => {
+        const overflow = [...d.querySelectorAll("*")]
+          .filter(
+            (el) =>
+              el.clientHeight > 0 &&
+              el.scrollHeight > el.clientHeight + 1 &&
+              ["auto", "scroll"].includes(getComputedStyle(el).overflowY) &&
+              !el.matches("textarea,input,select"),
+          )
+          .map((el) => el.className);
+        const rect = d.getBoundingClientRect();
+        const close = d
+          .querySelector(".modal-header button")
+          .getBoundingClientRect();
+        return {
+          x: d.scrollWidth - d.clientWidth,
+          overflow,
+          inside:
+            rect.left >= 0 &&
+            rect.top >= 0 &&
+            rect.right <= innerWidth &&
+            rect.bottom <= innerHeight,
+          close: close.width >= 39 && close.height >= 39,
+        };
+      });
+      expect(result, name + " " + width).toEqual({
+        x: 0,
+        overflow: [],
+        inside: true,
+        close: true,
+      });
+      if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+        await dialog.screenshot({
+          path:
+            process.env.NOTEMORA_SCREENSHOTS +
+            "/dialogs/" +
+            index +
+            "-" +
+            width +
+            ".png",
+        });
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+  async function section(path, actions) {
+    await page.goto(origin + "/" + path);
+    for (const name of actions) {
+      await button(name).click({ timeout: 4000 });
+      await check(name);
+    }
+  }
+  await section("projects", [
+    "Настроить",
+    "Удалить проект",
+    "Подключить группу",
+    "Изменить роль",
+    "Отключить",
+    "Создать проект",
+  ]);
+  await section("people", [
+    "Добавить участника",
+    "Сменить роль",
+    "Отозвать доступ",
+  ]);
+  await section("groups", [
+    "Создать группу",
+    "Переименовать",
+    "Добавить участника",
+    "Сменить роль",
+    "Убрать",
+    "Удалить группу",
+  ]);
+  await section("accounts", [
+    "Пригласить участника",
+    "Сменить роль",
+    "Новая ссылка",
+  ]);
+  await section("tokens", ["Выпустить токен"]);
+  await button("Выпустить токен").click();
+  await dialog.getByLabel("Название", { exact: true }).fill("Тест");
+  await dialog.locator('input[name="projects"]').first().check();
+  await dialog.getByRole("button", { name: "Выпустить токен" }).click();
+  await expect(dialog).toHaveAccessibleName("Сохраните токен");
+  await check("Сохраните токен");
+  await section("?project=" + projectId + "&review=" + projectId, [
+    "Переименовать",
+    "Закрыть проверку",
+  ]);
+  await section("sites", ["Новая папка", "Опубликовать ZIP"]);
+  await page
+    .locator(".site-folder-select")
+    .filter({ hasText: "Каталог" })
+    .click();
+  for (const [kind, actions] of [
+    ["папкой", ["Переименовать", "Переместить папку", "Удалить папку"]],
+    [
+      "сайтом",
+      [
+        "Обновить версию",
+        "Открыть публичный доступ",
+        "Изменить срок",
+        "Переместить сайт",
+        "Назначить владельца",
+        "Снять с публикации",
+      ],
+    ],
+  ]) {
+    for (const name of actions) {
+      await page
+        .getByRole("button", { name: new RegExp("Действия с " + kind) })
+        .click();
+      await page
+        .locator(".site-menu-options")
+        .getByRole("button", { name, exact: true })
+        .click();
+      await check(name);
+    }
+  }
+  data[base + "/sites"] = [
+    { ...site, publicUrl: origin + "/?__notemora_view=fixture" },
+  ];
+  await page.reload();
+  await page.getByRole("button", { name: /Действия с сайтом/ }).click();
+  await button("Отключить публичную ссылку").click();
+  await check("Отключить публичную ссылку");
+  expect(index).toBe(34);
+});
+
+for (const covers of [false, true]) {
+  test(
+    "бюджет десяти карточек " + (covers ? "с обложками" : "без обложек"),
+    async ({ page, browserName }) => {
+      await page.setViewportSize({ width: 1800, height: 2000 });
+      const measure = browserName === "chromium" && process.env.NOTEMORA_BENCH;
+      const cdp = measure ? await page.context().newCDPSession(page) : null;
+      if (cdp)
+        await page.addInitScript(() => {
+          if (top === window)
+            new PerformanceObserver((entries) => {
+              window.galleryPaint = entries.getEntries().at(-1)?.startTime;
+            }).observe({ type: "largest-contentful-paint", buffered: true });
+        });
+      const sites = Array.from({ length: 10 }, (_, i) => ({
+        id: "site" + i,
+        projectId,
+        name: "Прототип " + i,
+        version: 1,
+        spa: false,
+        publishedAt: "2026-01-02T00:00:00Z",
+        expiresAt: null,
+        url: origin + "/sites/site" + i,
+        coverPath: covers ? "notemora-cover.png" : null,
+      }));
+      let sessions = 0,
+        bytes = 0,
+        documents = 0;
+      await page.route(
+        origin + "/api/v1/projects/" + projectId + "/sites",
+        (r) => r.fulfill({ json: sites }),
+      );
+      await page.route(origin + "/api/site-access/sandbox", (r) => {
+        sessions++;
+        const id = r.request().postDataJSON().siteId;
+        return r.fulfill({
+          json: {
+            url: origin + "/preview?__notemora_view=" + id,
+            coverUrl: covers
+              ? origin + "/__notemora/content/" + id + "/notemora-cover.png"
+              : undefined,
+          },
+        });
+      });
+      const photo = await (
+        await import("node:fs/promises")
+      ).readFile(
+        new URL("../../apps/web/public/social-card.png", import.meta.url),
+      );
+      await page.route(
+        origin + "/api/v1/projects/" + projectId + "/sites/*/thumbnail?**",
+        (r) => {
+          bytes += photo.length;
+          return r.fulfill({ body: photo, contentType: "image/png" });
+        },
+      );
+      await page.route(origin + "/preview?**", (r) => {
+        const body =
+          "<script>window.payload=new Array(200000).fill(123)</script>" +
+          "<div>test</div>".repeat(1000) +
+          " ".repeat(512000);
+        bytes += Buffer.byteLength(body);
+        documents++;
+        return r.fulfill({ body, contentType: "text/html" });
+      });
+      await page.goto(origin + "/sites?project=" + projectId);
+      await expect(page.locator(".site-row")).toHaveCount(10);
+      if (covers) await expect(page.locator(".thumb img")).toHaveCount(10);
+      if (cdp) {
+        await page.waitForTimeout(1400);
+        const heap = await cdp.send("Runtime.getHeapUsage");
+        console.log(
+          "GALLERY",
+          JSON.stringify({
+            covers,
+            bytes,
+            documents,
+            sessions,
+            heap: heap.usedSize,
+            lcp: await page.evaluate(() => window.galleryPaint),
+          }),
+        );
+      }
+      if (!covers) {
+        await expect(page.locator(".thumb iframe")).toHaveCount(0, {
+          timeout: 1000,
+        });
+        const preview = page.getByRole("button", { name: /Показать превью/ });
+        await expect(preview).toHaveCount(10);
+        expect(sessions).toBe(0);
+        await preview.first().click();
+        await expect(page.locator(".thumb iframe")).toHaveCount(1);
+        await preview.last().click();
+        await expect(page.locator(".thumb iframe")).toHaveAttribute(
+          "src",
+          /site9$/,
+        );
+        expect(sessions).toBe(2);
+      } else {
+        await expect(page.locator(".thumb iframe")).toHaveCount(0);
+        expect(documents).toBe(0);
+      }
+    },
+  );
+}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import { groupsSchema, message, projectRoleLabels, request } from "./api";
 import type { ParticipantGroup, Project } from "./api";
 import { RoleSelect } from "./roles";

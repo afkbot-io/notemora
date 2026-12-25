@@ -1,8 +1,11 @@
 """Проверка удалённого MCP с действующими правами проекта и прямой отправкой файлов."""
 
+import asyncio
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
+from review_mcp.server import mcp
 from review_platform.models import PublishedSiteFile
 from sqlalchemy.orm import Session
 
@@ -56,6 +59,13 @@ def test_remote_initialization_authentication_and_isolation(api, project):
     assert "tools" in initialized.json()["result"]["capabilities"]
     assert "mcp-session-id" not in initialized.headers
     listed = rpc(client, "tools/list", {}, token).json()["result"]["tools"]
+    local = asyncio.run(mcp.list_tools())
+    assert {entry["name"] for entry in listed} == {tool.name for tool in local}
+    for spec in local:
+        if spec.name != "publish_site":
+            assert spec.inputSchema == next(
+                t["inputSchema"] for t in listed if t["name"] == spec.name
+            )
     publication = next(entry for entry in listed if entry["name"] == "publish_site")
     assert "files" in publication["inputSchema"]["properties"]
     assert "upload_id" not in publication["inputSchema"]["properties"]
@@ -78,7 +88,9 @@ def test_publish_files_directly_with_mcp_and_update_with_rest(api, project):
     publisher = issue(client, project, ["sites:publish"])
     reader = issue(client, project, ["comments:read"])
     outsider = issue(client, second, ["sites:publish"])
+    cover = Path("apps/web/public/social-card.png").read_bytes()
     files = [
+        {"path": "notemora-cover.png", "encoding": "base64", "content": b64encode(cover).decode()},
         {"path": "index.html", "content": "<title>Прототип</title>" + " " * 33000},
         {
             "path": "assets/font.woff2",
@@ -89,16 +101,98 @@ def test_publish_files_directly_with_mcp_and_update_with_rest(api, project):
     args = {"project_id": project["id"], "name": "Прототип", "files": files, "spa": True}
     assert tool(client, reader, "publish_site", **args)["isError"]
     assert tool(client, outsider, "publish_site", **args)["isError"]
-    first = tool(client, publisher, "publish_site", **args)["structuredContent"]
+    folder = client.post(
+        f"/api/v1/projects/{project['id']}/site-folders", json={"name": "Обзоры"}
+    ).json()
+    folders = tool(client, publisher, "list_site_folders", project_id=project["id"])[
+        "structuredContent"
+    ]["result"]
+    assert folders == [folder]
+    first = tool(
+        client, publisher, "publish_site", **args, folder_id=folder["id"], duration_days=60
+    )["structuredContent"]
+    assert first["durationDays"] == 60 and first["folderId"] == folder["id"]
     assert first["url"] == f"http://testserver/sites/{first['id']}/"
+    assert first["owner"] == {
+        "id": client.get("/api/auth/me").json()["user"]["id"],
+        "name": "Владелец",
+    }
     assert first["version"] == 1
     assert first["spa"]
+    assert first["coverPath"] == "notemora-cover.png"
+    scope = {"project_id": project["id"], "site_id": first["id"]}
+    assert tool(client, reader, "move_site", **scope, folder_id=None)["isError"]
+    moved = tool(client, publisher, "move_site", **scope, folder_id=None)["structuredContent"]
+    assert moved["folderId"] is None and moved["version"] == 1
+    assert (
+        tool(client, publisher, "move_site", **scope, folder_id=folder["id"])["structuredContent"][
+            "folderId"
+        ]
+        == folder["id"]
+    )
+    assert tool(client, outsider, "set_site_owner", **scope, owner_id=None)["isError"]
+    unassigned = tool(client, publisher, "set_site_owner", **scope, owner_id=None)[
+        "structuredContent"
+    ]
+    assert unassigned["owner"] is None and unassigned["creator"] == first["owner"]
+    filtered = tool(
+        client,
+        reader,
+        "list_sites",
+        project_id=project["id"],
+        search="владелец",
+        access="private",
+        owner_id="unassigned",
+    )
+    assert filtered["structuredContent"]["result"] == [unassigned]
+    assert (
+        tool(client, reader, "list_sites", project_id=project["id"], access="public")[
+            "structuredContent"
+        ]["result"]
+        == []
+    )
+    assert (
+        tool(client, publisher, "set_site_owner", **scope, owner_id=first["owner"]["id"])[
+            "structuredContent"
+        ]["owner"]
+        == first["owner"]
+    )
+    assert tool(client, reader, "set_site_duration", **scope, duration_days=0)["isError"]
+    changed = tool(client, publisher, "set_site_duration", **scope, duration_days=0)
+    assert changed["structuredContent"]["expiresAt"] is None
     with Session(app.state.engine) as db:
         font = db.get(PublishedSiteFile, (first["id"], 1, "assets/font.woff2"))
+        assert db.get(PublishedSiteFile, (first["id"], 1, "notemora-cover.png")).content == cover
         assert font and font.content == bytes(range(256))
 
     replaced = tool(client, publisher, "publish_site", **args, site_id=first["id"])
     assert replaced["structuredContent"]["version"] == 2
+    assert replaced["structuredContent"]["durationDays"] == 0
+    versions = tool(client, reader, "list_site_versions", **scope)["structuredContent"]["versions"]
+    assert [v["version"] for v in versions] == [2, 1]
+    assert versions[0]["expiresAt"] is None and versions[1]["expiresAt"]
+    assert (
+        tool(client, reader, "compare_site_versions", **scope, before=1, after=2)[
+            "structuredContent"
+        ]["unchanged"]
+        == 3
+    )
+    assert tool(client, reader, "set_site_public", **scope, public=True)["isError"]
+    assert tool(client, publisher, "set_site_public", **scope, public=True)["structuredContent"][
+        "publicUrl"
+    ]
+    assert (
+        tool(client, publisher, "set_site_public", **scope, public=False)["structuredContent"][
+            "publicUrl"
+        ]
+        is None
+    )
+    assert (
+        tool(client, reader, "list_my_work", project_id=project["id"])["structuredContent"]["items"]
+        == []
+    )
+    assert tool(client, publisher, "list_my_work", project_id=project["id"])["isError"]
+    assert tool(client, outsider, "list_site_versions", **scope)["isError"]
     assert replaced["structuredContent"]["url"] == first["url"]
 
     path = f"/api/v1/projects/{project['id']}/sites/{first['id']}/files"
@@ -131,6 +225,7 @@ def test_publish_files_requires_current_team_role(api, project):
         "files": [{"path": "index.html", "content": "<title>Проверка</title>"}],
     }
     site = tool(client, other, "publish_site", **args)["structuredContent"]
+    assert site["owner"]["id"] == user_id
     target = f"{path}/{user_id}"
     assert client.patch(target, json={"role": "guest"}).status_code == 200
     assert tool(client, other, "publish_site", **args)["isError"]

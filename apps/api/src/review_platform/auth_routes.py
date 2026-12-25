@@ -6,10 +6,11 @@ import hmac
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from .account_schemas import Activate, Authorize, Exchange, Login, TokenCreate
 from .auth import (
     DUMMY_HASH,
     PASSWORDS,
@@ -18,13 +19,13 @@ from .auth import (
     cabinet,
     db_session,
     digest,
-    new_session,
     project_role,
     secret,
+    session_response,
     user_json,
 )
 from .group_access import effective_memberships
-from .keycloak_routes import link_after_password
+from .keycloak_flow import link_after_password
 from .models import (
     AuthorizationCode,
     Credential,
@@ -35,7 +36,6 @@ from .models import (
     User,
 )
 from .roles import can_manage_project
-from .schemas import Activate, Authorize, Exchange, Login, TokenCreate
 from .time import utcnow
 
 router = APIRouter(prefix="/api")
@@ -53,21 +53,6 @@ def logout_widget(principal: Principal = Depends(authenticate), db: Session = De
 def login_origin(request: Request) -> None:
     if request.headers.get("Origin") != request.app.state.settings.web_origin:
         raise HTTPException(403, "Вход доступен на домене сервиса")
-
-
-def session_response(request: Request, response: Response, db: Session, user: User) -> dict:
-    credential, raw = new_session(db, user)
-    db.commit()
-    response.set_cookie(
-        request.app.state.settings.session_cookie_name,
-        raw,
-        max_age=14 * 86400,
-        httponly=True,
-        secure=request.app.state.settings.cookie_secure,
-        samesite="lax",
-        path="/",
-    )
-    return {"user": user_json(user), "csrfToken": credential.csrf}
 
 
 @router.post("/auth/activate")
@@ -168,7 +153,9 @@ def sessions(principal: Principal = Depends(cabinet), db: Session = Depends(db_s
                 ~Credential.revoked,
                 Credential.expires_at > utcnow(),
             )
-            .order_by(Credential.created_at.desc())
+            .order_by(
+                func.coalesce(Credential.last_used_at, Credential.created_at).desc(), Credential.id
+            )
         )
     ]
 
@@ -343,7 +330,9 @@ def tokens(principal: Principal = Depends(cabinet), db: Session = Depends(db_ses
         for row in db.scalars(
             select(Credential)
             .where(Credential.user_id == principal.user.id, Credential.kind == "pat")
-            .order_by(Credential.created_at.desc())
+            .order_by(
+                func.coalesce(Credential.last_used_at, Credential.created_at).desc(), Credential.id
+            )
         )
     ]
 

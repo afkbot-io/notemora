@@ -53,8 +53,12 @@ Override включает production, Secure cookies и обязательные
 каждого ответа. Глобальные настройки этих заголовков на reverse proxy
 перекроют политику фрейма. Переменная `REVIEW_SITE_ORIGIN` больше не нужна.
 
+Публичный адрес содержит параметр `__notemora_view`. На прокси передавайте его для всех путей, включая корень и маршруты SPA. Исключите такие ответы из общего кэша и уберите из логов значение параметра и идентификатор после `/__notemora/content/`. Убедитесь, что после отключения ссылки запросы из нового окна без входа отклоняются для документа и ресурсов.
+
+Для установки PWA передавайте `/manifest.webmanifest`, `/sw.js`, `/my-work` и `/appearance` в приложение. Не подменяйте манифест и скрипт HTML-страницей. Проверьте обновление служебного скрипта по HTTPS.
+
 Файлы сайтов хранятся в PostgreSQL. Учитывайте их объём при настройке диска
-и резервных копий. Срок сайта составляет 30 дней с последней публикации.
+и резервных копий. Срок сайта по умолчанию составляет 30 дней. Доступны 1–3650 суток или бессрочная публикация.
 При истечении срока API сразу закрывает ссылку, фоновая задача удаляет файлы.
 Сборки раздаются как статика. Включайте JS, CSS и используемые библиотеки в ZIP.
 
@@ -119,7 +123,7 @@ Authorization, cookies, пароли и одноразовые ссылки в �
 
 ## Общий вход через Keycloak
 
-1. В существующем realm Gitmora добавьте клиент `notemora` типа OpenID Connect.
+1. В существующем realm Keycloak добавьте клиент `notemora` типа OpenID Connect.
    Включите **Client authentication** и **Standard flow**, выберите PKCE **S256**
    и подпись ID token **RS256**. В **Valid redirect URIs** добавьте точный адрес
    `${REVIEW_WEB_ORIGIN}/api/auth/keycloak/callback` с доменом кабинета.
@@ -127,7 +131,7 @@ Authorization, cookies, пароли и одноразовые ссылки в �
    значение `issuer`. Заполните три переменные в приватном файле окружения.
 
    ```ini
-   REVIEW_KEYCLOAK_ISSUER=https://gitmora.example.com/auth/realms/gitmora
+   REVIEW_KEYCLOAK_ISSUER=https://id.example.com/auth/realms/example
    REVIEW_KEYCLOAK_CLIENT_ID=notemora
    REVIEW_KEYCLOAK_CLIENT_SECRET=<секрет из вкладки Credentials>
    ```
@@ -154,3 +158,7 @@ claim `service_roles`, тип String и несколько значений. В�
 пользователю напрямую или через группу. У каждого сервиса свой клиент и роль.
 Проверка действует при новом входе через Keycloak. Состояние аккаунта и
 действующих сессий управляется в Notemora, в том числе для входа по паролю.
+
+## Проверки GitLab
+
+Для GitLab Runner теги задаются переменными проекта `NOTEMORA_CI_SMALL` и `NOTEMORA_CI_MEDIUM`. По умолчанию используются `k8s-small` и `k8s-medium`. При использовании собственного зеркала задайте в настройках CI полные имена образов через `NOTEMORA_CI_PYTHON_IMAGE`, `NOTEMORA_CI_POSTGRES_IMAGE`, `NOTEMORA_CI_PLAYWRIGHT_IMAGE`, `NOTEMORA_CI_HELM_IMAGE` и `NOTEMORA_CI_NODE_IMAGE`. Сохраняйте версии и закреплённые дайджесты. Доступ к реестру настраивается на стороне Runner. Для локальной сборки и GitHub Actions эти переменные не требуются.

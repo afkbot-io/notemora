@@ -1,6 +1,11 @@
+import {
+  maxArchiveMiB,
+  maxDurationDays,
+  defaultDurationDays,
+} from "./site-limits";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import { message, projectMemberSchema, request } from "./api";
 import type { Site, SiteFolder, SiteOwner } from "./api";
 import { folderTrail } from "./SiteFolderTree";
@@ -14,9 +19,14 @@ export type CatalogTask =
       kind: "rename-folder" | "move-folder" | "remove-folder";
       folder: SiteFolder;
     }
-  | { kind: "move-site" | "owner" | "unpublish"; site: Site };
+  | {
+      kind: "share" | "duration" | "move-site" | "owner" | "unpublish";
+      site: Site;
+    };
 const titles = {
   publish: "Опубликовать сайт",
+  duration: "Изменить срок публикации",
+  share: "Открыть публичный доступ",
   "new-folder": "Новая папка",
   "rename-folder": "Переименовать папку",
   "move-folder": "Переместить папку",
@@ -126,6 +136,80 @@ function OwnerField({
   );
 }
 
+/** Сохраняет нативный выбор файла и отображает имя архива на русском. */
+function ArchiveField() {
+  const [name, setName] = useState("");
+  return (
+    <label>
+      ZIP со сборкой
+      <span className="archive-field">
+        <span aria-hidden="true">Выбрать ZIP</span>
+        <span aria-live="polite" title={name}>
+          {name || "Файл не выбран"}
+        </span>
+        <input
+          name="file"
+          aria-label="ZIP со сборкой"
+          aria-describedby="archive-hint"
+          type="file"
+          accept=".zip,application/zip"
+          required
+          onChange={(event) => setName(event.target.files?.[0]?.name ?? "")}
+        />
+      </span>
+      <span id="archive-hint" className="muted small">
+        До {maxArchiveMiB} МиБ. В корне нужен index.html. Для обложки добавьте
+        рядом notemora-cover.png, .webp, .jpg или .jpeg.
+      </span>
+    </label>
+  );
+}
+
+function DurationField({ site }: { site?: Site }) {
+  const [permanent, setPermanent] = useState(site?.durationDays === 0);
+  return (
+    <div className="duration-field">
+      {site && (
+        <p>
+          {site.name} ·{" "}
+          {site.expiresAt
+            ? "До " + new Date(site.expiresAt).toLocaleString("ru-RU")
+            : "Сейчас бессрочно"}
+        </p>
+      )}
+      <label className="inline-actions">
+        <input
+          type="checkbox"
+          checked={permanent}
+          onChange={(event) => setPermanent(event.target.checked)}
+        />{" "}
+        Бессрочно
+      </label>
+      {permanent ? (
+        <input type="hidden" name="durationDays" value="0" />
+      ) : (
+        <label>
+          Срок публикации в днях
+          <input
+            type="number"
+            name="durationDays"
+            required
+            min={1}
+            max={maxDurationDays}
+            defaultValue={site?.durationDays || defaultDurationDays}
+          />
+        </label>
+      )}
+      <p className="muted small">
+        {permanent
+          ? "Текущая версия доступна до снятия с публикации."
+          : `От 1 до ${maxDurationDays} дней с момента сохранения. Каждая новая сборка запускает срок заново.`}{" "}
+        Сроки старых версий и комментариев не продлеваются.
+      </p>
+    </div>
+  );
+}
+
 export function CatalogDialog({
   task,
   folders,
@@ -150,7 +234,12 @@ export function CatalogDialog({
   const destructive =
     task.kind === "remove-folder" || task.kind === "unpublish";
   const existing = task.kind === "publish" ? task.site : undefined;
-  const title = existing ? "Обновить сайт" : titles[task.kind];
+  const title =
+    task.kind === "share" && task.site.publicUrl
+      ? "Отключить публичную ссылку"
+      : existing
+        ? "Обновить сайт"
+        : titles[task.kind];
   return (
     <Modal title={title} close={close}>
       <form onSubmit={submit}>
@@ -173,6 +262,7 @@ export function CatalogDialog({
               />
             </label>
           )}
+          {task.kind === "publish" && <ArchiveField />}
           {(task.kind === "new-folder" ||
             (task.kind === "publish" && !existing)) && (
             <FolderField
@@ -198,29 +288,18 @@ export function CatalogDialog({
               label="Куда переместить"
             />
           )}
+          {(task.kind === "duration" || task.kind === "publish") && (
+            <DurationField site={task.site} />
+          )}
           {task.kind === "publish" && (
-            <>
-              <label>
-                ZIP со сборкой
-                <input
-                  name="file"
-                  type="file"
-                  accept=".zip,application/zip"
-                  required
-                />
-              </label>
-              <p className="muted small">
-                До 8 МиБ. Файл index.html должен лежать в корне архива.
-              </p>
-              <label className="check">
-                <input
-                  name="spa"
-                  type="checkbox"
-                  defaultChecked={existing?.spa}
-                />
-                Использовать index.html для маршрутов SPA
-              </label>
-            </>
+            <label className="check">
+              <input
+                name="spa"
+                type="checkbox"
+                defaultChecked={existing?.spa}
+              />
+              Использовать index.html для маршрутов SPA
+            </label>
           )}
           {task.kind === "remove-folder" && (
             <p>
@@ -228,6 +307,20 @@ export function CatalogDialog({
               {task.folder.parentId ? "на уровень выше" : "в корень проекта"}.
               Ссылки на сайты сохранятся.
             </p>
+          )}
+          {task.kind === "share" && (
+            <p>
+              {task.site.publicUrl
+                ? "Старая ссылка перестанет работать. Повторное включение создаст новую."
+                : "Любой, у кого есть ссылка, сможет без входа открыть и скачать файлы текущей и последующих версий сайта «" +
+                  task.site.name +
+                  "». Обсуждения останутся приватными. Проверьте содержимое сборки перед публикацией."}
+            </p>
+          )}
+          {existing?.publicUrl && (
+            <Notice>
+              Эту версию сразу увидят все, у кого есть публичная ссылка.
+            </Notice>
           )}
           {task.kind === "unpublish" && (
             <p>
@@ -250,7 +343,9 @@ export function CatalogDialog({
                   ? existing
                     ? "Обновить версию"
                     : "Опубликовать"
-                  : task.kind === "unpublish" || task.kind === "remove-folder"
+                  : task.kind === "share" ||
+                      task.kind === "unpublish" ||
+                      task.kind === "remove-folder"
                     ? title
                     : task.kind === "move-folder" || task.kind === "move-site"
                       ? "Переместить"

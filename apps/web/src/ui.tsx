@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 export function Notice({ children }: { children: ReactNode }) {
@@ -86,7 +87,7 @@ export function Modal({
           aria-label="Закрыть"
           onClick={close}
         >
-          ×
+          <Icon name="close" />
         </button>
       </header>
       {children}

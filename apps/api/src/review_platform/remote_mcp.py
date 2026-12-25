@@ -52,6 +52,14 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
         tools.add_reply,
         tools.set_comment_status,
         tools.list_sites,
+        tools.set_site_public,
+        tools.set_site_owner,
+        tools.move_site,
+        tools.compare_site_versions,
+        tools.list_my_work,
+        tools.list_site_folders,
+        tools.list_site_versions,
+        tools.set_site_duration,
         tools.unpublish_site,
     ):
         server.add_tool(tool)
@@ -63,6 +71,8 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
         files: Annotated[list[PublishFile], Field(min_length=1, max_length=MAX_ENTRIES)],
         site_id: str | None = None,
         spa: bool = False,
+        duration_days: tools.DurationDays | None = None,
+        folder_id: str | None = None,
     ) -> tools.SiteResult:
         """Публикует файлы статической сборки.
 
@@ -71,17 +81,25 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
         Передайте files с относительными путями, index.html в корне и содержимым.
         Для текста используйте encoding=utf8 (по умолчанию), для двоичных файлов —
         encoding=base64. До 512 файлов, до 8 МиБ суммарно после декодирования.
-        site_id обновляет сайт по прежней ссылке. spa включает клиентские маршруты.
-        Ссылка доступна участникам проекта 30 дней.
+        Для обложки положите notemora-cover.webp, .png, .jpg или .jpeg рядом с index.html.
+        Фото страницы храните, например, в assets/photo.jpg и ссылайтесь на него из HTML.
+        coverPath в ответе показывает выбранный файл. При замене отправьте сборку целиком.
+        Владелец нового сайта определяется по персональному токену и возвращается в owner.
+        site_id обновляет сайт без смены ссылки и владельца. spa включает клиентские маршруты.
+        duration_days от 1 до 3650, 0 — бессрочно. По умолчанию 30, при замене сохраняется. folder_id только при создании.
         """
-        endpoint = f"/api/v1/projects/{UUID(project_id)}/sites"
-        if site_id:
-            endpoint += f"/{UUID(site_id)}"
+        endpoint = tools.site_endpoint(project_id, site_id)
         return (
             await tools.request(
                 endpoint + "/files",
                 "PUT" if site_id else "POST",
-                {"name": name, "spa": spa, "files": [file.model_dump() for file in files]},
+                {
+                    "name": name,
+                    "spa": spa,
+                    "files": [file.model_dump() for file in files],
+                    **({"durationDays": duration_days} if duration_days is not None else {}),
+                    **({"folderId": str(UUID(folder_id))} if folder_id else {}),
+                },
             )
         ).json()
 

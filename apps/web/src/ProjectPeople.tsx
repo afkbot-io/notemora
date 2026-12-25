@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import {
   message,
   projectMemberSchema,
@@ -78,7 +78,7 @@ export default function ProjectPeople({
   return (
     <section className="people-directory" aria-label="Участники проекта">
       <div className="workspace-toolbar">
-        <h2>{project.name}</h2>
+        <h2 title={project.name}>{project.name}</h2>
         {admin && (
           <button className="primary" onClick={() => open({ mode: "add" })}>
             Добавить участника

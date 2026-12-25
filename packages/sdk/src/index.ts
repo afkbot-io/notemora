@@ -1,3 +1,8 @@
+import { widgetToolbar } from "./widget-toolbar";
+import { appendComments } from "./comment-panel";
+import { element, action, icon } from "./widget-elements";
+import { createSnapshots } from "./snapshots";
+import { listenForComparison } from "./comparison";
 import styles from "./widget.css?inline";
 import {
   anchorFor,
@@ -79,49 +84,6 @@ interface Selection {
   replyTo?: ReviewComment;
 }
 
-const element = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  text = "",
-  className = "",
-) => {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  node.className = className;
-  return node;
-};
-const action = (text: string, callback: () => void, className = "") => {
-  const node = element("button", text, className);
-  node.type = "button";
-  node.addEventListener("click", callback);
-  return node;
-};
-const iconPaths = {
-  comment:
-    "M19 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h9a3 3 0 0 1 3 3Z M8 8h7 M8 12h5",
-  target:
-    "M8 3H4a1 1 0 0 0-1 1v4 M16 3h4a1 1 0 0 1 1 1v4 M21 16v4a1 1 0 0 1-1 1h-4 M8 21H4a1 1 0 0 1-1-1v-4 M12 8v8 M8 12h8",
-  close: "m6 6 12 12 M18 6 6 18",
-  back: "m10 5-7 7 7 7 M3 12h18",
-  up: "m6 15 6-6 6 6",
-  down: "m6 9 6 6 6-6",
-  check: "m5 12 4 4L19 6",
-  logout: "M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4 M13 8l4 4-4 4 M8 12h13",
-};
-const icon = (name: keyof typeof iconPaths) => {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  node.setAttribute("viewBox", "0 0 24 24");
-  node.setAttribute("fill", "none");
-  node.setAttribute("stroke", "currentColor");
-  node.setAttribute("stroke-width", "1.8");
-  node.setAttribute("stroke-linecap", "round");
-  node.setAttribute("stroke-linejoin", "round");
-  node.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(node.namespaceURI, "path");
-  path.setAttribute("d", iconPaths[name]);
-  node.append(path);
-  return node;
-};
-
 /** Монтирует изолированный виджет. destroy отменяет HTTP, наблюдатели, таймеры, popup и освобождает blob URL. */
 export function initReview(options: ReviewOptions): ReviewWidget {
   const service = new URL(options.serviceUrl);
@@ -142,8 +104,29 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     throw new Error("Виджет Notemora уже подключён");
   const controller = new AbortController();
   const { signal } = controller;
+  if (
+    options.siteSessionPath &&
+    options.screenshots !== false &&
+    parent !== window
+  )
+    listenForComparison(service.origin, signal);
   const host = element("div");
   host.setAttribute("data-review-widget", "");
+  if (options.siteSessionPath && parent !== window) {
+    window.addEventListener(
+      "message",
+      (event) => {
+        if (
+          event.origin !== service.origin ||
+          event.source !== parent ||
+          event.data?.type !== "notemora:theme"
+        )
+          return;
+        host.dataset.theme = event.data.theme === "dark" ? "dark" : "light";
+      },
+      { signal },
+    );
+  }
   host.style.cssText =
     "position:fixed;inset:0;pointer-events:none;z-index:2147483600;";
   const shadow = host.attachShadow({ mode: "open" });
@@ -193,7 +176,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let focusedTarget: Element | undefined;
   let navigatedTarget: Element | undefined;
   let pickerControlBase: Element | undefined;
-  let reveal: { key: string; pageKey: string; panelLeft: boolean } | undefined;
+  let reveal: { key: string; pageKey: string } | undefined;
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
   let blockWait: ReturnType<typeof setTimeout> | undefined;
   let navigation: string | undefined;
@@ -207,13 +190,12 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   let linkedThread: ReviewThread | undefined;
   if (pendingThread) active = panel = true;
   const drafts = new Map<string, Draft>();
-  const blobUrls = new Map<string, string>();
-  const imageRequests = new Map<string, Promise<string>>();
   const client = new ReviewClient(
     service.origin,
     options.projectId,
     () => session?.accessToken,
   );
+  const { image, clearImages } = createSnapshots(client, signal);
   function context(): ReviewContext {
     const provided = options.page?.();
     const url = new URL(location.href);
@@ -296,11 +278,6 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       clearImages();
     }
     render();
-  }
-  function clearImages() {
-    for (const url of blobUrls.values()) URL.revokeObjectURL(url);
-    blobUrls.clear();
-    imageRequests.clear();
   }
   async function loadLinkedThread() {
     const id = pendingThread;
@@ -432,6 +409,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       value.shot ||
       options.screenshots === false ||
       !selected ||
+      selected.replyTo ||
       !samePage(selected.context, page)
     )
       return;
@@ -702,7 +680,6 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     reveal = {
       key: currentKey(),
       pageKey: identity,
-      panelLeft: node.getBoundingClientRect().left > innerWidth * 0.55,
     };
     picking = false;
     error = "";
@@ -930,47 +907,6 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       geometry.append(outline, pin);
     }
   }
-  function image(id: string) {
-    const link = element("a", "", "snapshot");
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.setAttribute("aria-label", "Открыть снимок");
-    const node = element("img");
-    node.alt = "Снимок интерфейса";
-    node.loading = "lazy";
-    node.decoding = "async";
-    link.append(node);
-    const open = (url: string) => {
-      link.href = url;
-      node.src = url;
-    };
-    const cached = blobUrls.get(id);
-    if (cached) {
-      open(cached);
-      return link;
-    }
-    let pending = imageRequests.get(id);
-    if (!pending) {
-      const request = client
-        .image(id, signal)
-        .then((blob) => {
-          if (imageRequests.get(id) !== request)
-            throw new Error("Сессия снимка завершилась");
-          const url = URL.createObjectURL(blob);
-          blobUrls.set(id, url);
-          return url;
-        })
-        .finally(() => {
-          if (imageRequests.get(id) === request) imageRequests.delete(id);
-        });
-      imageRequests.set(id, request);
-      pending = request;
-    }
-    void pending.then(open).catch(() => {
-      link.replaceWith(element("span", "Снимок недоступен", "muted"));
-    });
-    return link;
-  }
   function render() {
     if (destroyed) return;
     if (
@@ -1013,58 +949,34 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     const previousDiscussion = previousBody?.dataset.discussion;
     const scrollTop = previousBody?.scrollTop ?? 0;
     ui.replaceChildren();
-    const toolbar = element("div", "", "toolbar");
-    toolbar.setAttribute("role", "toolbar");
-    toolbar.setAttribute("aria-label", "Режим комментариев");
-    const commentsLabel = "Комментарии" + (session ? " · " + count : "");
-    const commentsButton = action(
-      "Комментарии",
-      () => {
-        active = !active;
-        panel = active;
-        picking = false;
-        render();
-      },
-      active && !picking ? "primary" : "",
-    );
-    commentsButton.prepend(icon("comment"));
-    commentsButton.setAttribute("aria-label", commentsLabel);
-    commentsButton.setAttribute("aria-pressed", String(active));
-    commentsButton.setAttribute("aria-expanded", String(panel && !picking));
-    if (session) commentsButton.append(element("span", String(count), "count"));
-    toolbar.append(commentsButton);
-    if (active && session) {
-      const picker = action(
-        picking ? "Отменить выбор" : "Выбрать блок",
-        () => {
-          if (!busy) {
-            picking = !picking;
-            panel = !picking;
+    if (options.toolbar !== false)
+      ui.append(
+        widgetToolbar({
+          active,
+          picking,
+          panel,
+          session: Boolean(session),
+          count,
+          toggle: () => {
+            active = !active;
+            panel = active;
+            picking = false;
             render();
-          }
-        },
-        picking ? "primary" : "",
+          },
+          pick: () => {
+            if (!busy) {
+              picking = !picking;
+              panel = !picking;
+              render();
+            }
+          },
+        }),
       );
-      picker.prepend(icon(picking ? "close" : "target"));
-      picker.setAttribute(
-        "aria-label",
-        picking ? "Отменить выбор" : "Выбрать блок · C",
-      );
-      picker.setAttribute("aria-pressed", String(picking));
-      picker.setAttribute("aria-keyshortcuts", "C");
-      if (!picking) {
-        const shortcut = element("kbd", "C");
-        shortcut.setAttribute("aria-hidden", "true");
-        picker.append(shortcut);
-      }
-      toolbar.append(picker);
-    }
-    if (options.toolbar !== false) ui.append(toolbar);
+
     if (picking)
       ui.append(element("div", "Выберите элемент · Esc — отмена", "pick-hint"));
     if (panel && !picking) {
       const pane = element("section", "", reveal ? "panel revealing" : "panel");
-      pane.classList.toggle("revealing-left", Boolean(reveal?.panelLeft));
       pane.setAttribute("role", "dialog");
       pane.setAttribute("aria-label", "Комментарии к интерфейсу");
       const header = element("header");
@@ -1156,121 +1068,24 @@ export function initReview(options: ReviewOptions): ReviewWidget {
           const ids = new Set(comments.map((comment) => comment.id));
           if (selected.replyTo && !ids.has(selected.replyTo.id))
             selected.replyTo = undefined;
-          const replies = new Map<string, ReviewComment[]>();
-          for (const comment of comments) {
-            if (comment.parentCommentId && ids.has(comment.parentCommentId)) {
-              const group = replies.get(comment.parentCommentId) ?? [];
-              group.push(comment);
-              replies.set(comment.parentCommentId, group);
-            }
-          }
-          for (const comment of comments) {
-            if (comment.parentCommentId && ids.has(comment.parentCommentId))
-              continue;
-            body.append(renderComment(comment));
-            for (const reply of replies.get(comment.id) ?? [])
-              body.append(renderComment(reply));
-          }
-          function renderComment(comment: ReviewComment) {
-            const article = element("article", "", "message");
-            if (comment.parentCommentId) article.classList.add("message-reply");
-            const heading = element("header");
-            heading.append(
-              element("strong", comment.author.name),
-              element(
-                "span",
-                new Date(comment.createdAt).toLocaleString("ru-RU"),
-                "muted",
-              ),
-            );
-            article.append(heading, element("p", comment.body));
-            for (const file of comment.attachments)
-              article.append(image(file.id));
-            if (!comment.attachments.length)
-              article.append(
-                element(
-                  "span",
-                  comment.captureState === "failed"
-                    ? "Снимок не получен"
-                    : "Без нового снимка",
-                  "muted",
-                ),
-              );
-            const actions = element("div", "", "comment-actions");
-            for (const [mark, label] of [
-              ["fixed", "Исправлено"],
-              ["confirmed", "Подтверждено"],
-            ] as const) {
-              if (comment.canSetStatus === false) {
-                if (comment.status === mark)
-                  actions.append(element("span", label, "muted"));
-                continue;
-              }
-              const fixed =
-                comment.status === "fixed" || comment.status === "confirmed";
-              const pressed =
-                mark === "fixed" ? fixed : comment.status === "confirmed";
-              const button = action(
-                label,
-                () => void setMark(comment.id, mark, !pressed),
-                "comment-mark",
-              );
-              const glyph = element("span", pressed ? "✓" : "☐", "mark-icon");
-              glyph.setAttribute("aria-hidden", "true");
-              button.prepend(glyph);
-              button.dataset.focus = `mark-${comment.id}-${mark}`;
-              button.setAttribute("aria-pressed", String(pressed));
-              button.disabled = mark === "confirmed" && !fixed;
-              actions.append(button);
-            }
-            if (!comment.parentCommentId && !thread?.reviewClosed) {
-              actions.append(
-                action(
-                  "Ответить",
-                  () => {
-                    if (!selected || busy) return;
-                    selected.replyTo = comment;
-                    render();
-                    shadow.querySelector("textarea")?.focus();
-                  },
-                  "link",
-                ),
-              );
-            }
-            article.append(actions);
-            const footer = element("footer");
-            footer.append(
-              element(
-                "span",
-                "До " + new Date(comment.expiresAt).toLocaleDateString("ru-RU"),
-              ),
-            );
-            if (comment.canDelete) {
-              if (confirmation === comment.id) {
-                const buttons = element("div", "", "inline");
-                buttons.append(
-                  action("Удалить", () => void remove(comment.id)),
-                  action("Отмена", () => {
-                    confirmation = "";
-                    render();
-                  }),
-                );
-                footer.append(buttons);
-              } else
-                footer.append(
-                  action(
-                    "Удалить",
-                    () => {
-                      confirmation = comment.id;
-                      render();
-                    },
-                    "link danger",
-                  ),
-                );
-            }
-            article.append(footer);
-            return article;
-          }
+          appendComments(body, {
+            comments,
+            closed: Boolean(thread?.reviewClosed),
+            confirmation,
+            image,
+            setMark,
+            remove,
+            confirmRemoval(id) {
+              confirmation = id;
+              render();
+            },
+            reply(comment) {
+              if (!selected || busy) return;
+              selected.replyTo = comment;
+              render();
+              shadow.querySelector("textarea")?.focus();
+            },
+          });
         } else {
           const input = element("input");
           input.type = "search";
@@ -1399,7 +1214,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
           );
         }
         form.append(input);
-        if (options.screenshots !== false)
+        if (!selected.replyTo && options.screenshots !== false)
           form.append(
             element("span", "Снимок страницы будет прикреплён.", "muted"),
           );

@@ -5,11 +5,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .auth import Principal, cabinet, db_session, project_role, require_project_team
-from .models import PublishedSite, SiteReview
+from .models import Comment, PublishedSite, SiteReview, Thread
 from .sites import cabinet_site_url
 from .time import utcnow
 
@@ -28,9 +28,7 @@ def review_json(request: Request, review: SiteReview, site: PublishedSite) -> di
         "siteId": site.id,
         "siteName": site.name,
         "siteUrl": (
-            cabinet_site_url(request.app.state.settings, site.id)
-            if site.expires_at > utcnow()
-            else None
+            cabinet_site_url(request.app.state.settings, site.id) if site.active() else None
         ),
         "siteVersion": site.version,
         "startedVersion": review.started_version,
@@ -75,8 +73,21 @@ def reviews(
         query = query.where(
             SiteReview.closed_at.is_not(None) if archived else SiteReview.closed_at.is_(None)
         )
+    activity = (
+        select(func.max(Comment.created_at))
+        .join(Thread, Thread.id == Comment.thread_id)
+        .where(Thread.review_id == SiteReview.id, Comment.expires_at > utcnow())
+        .scalar_subquery()
+    )
     rows = db.execute(
-        query.order_by(SiteReview.created_at.desc(), SiteReview.id.desc()).offset(offset).limit(101)
+        query.order_by(
+            func.greatest(
+                activity, SiteReview.updated_at, SiteReview.closed_at, SiteReview.created_at
+            ).desc(),
+            SiteReview.id.desc(),
+        )
+        .offset(offset)
+        .limit(101)
     ).all()
     return {
         "items": [review_json(request, review, site) for review, site in rows[:100]],

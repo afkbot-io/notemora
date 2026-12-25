@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import { message, request, userSchema } from "./api";
 import type { Project, User } from "./api";
 import { CopyButton, Empty, Modal, Notice } from "./ui";
@@ -19,6 +19,7 @@ export function People({
   currentUserId: string;
 }) {
   const accounts = useCollection("/users", accountsSchema);
+  const [state, setState] = useState("");
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(inviteOnOpen);
   const [withProject, setWithProject] = useState(
@@ -28,10 +29,12 @@ export function People({
   const [activation, setActivation] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const users = accounts.data?.filter((user) =>
-    (user.name + " " + user.email)
-      .toLocaleLowerCase()
-      .includes(query.trim().toLocaleLowerCase()),
+  const users = accounts.data?.filter(
+    (user) =>
+      (!state || state === user.state) &&
+      (user.name + " " + user.email)
+        .toLocaleLowerCase()
+        .includes(query.trim().toLocaleLowerCase()),
   );
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -41,7 +44,7 @@ export function People({
     try {
       const result = await request(
         "/users",
-        userSchema.extend({ activationToken: z.string() }),
+        z.extend(userSchema, { activationToken: z.string() }),
         {
           method: "POST",
           body: {
@@ -131,6 +134,16 @@ export function People({
             placeholder="Имя или email"
           />
         </label>
+        <select
+          aria-label="Состояние аккаунта"
+          value={state}
+          onChange={(e) => setState(e.target.value)}
+        >
+          <option value="">Все состояния</option>
+          <option value="active">Активные</option>
+          <option value="invited">Приглашённые</option>
+          <option value="disabled">Отключённые</option>
+        </select>
         <button
           className="primary"
           onClick={() => {
@@ -153,7 +166,9 @@ export function People({
         <p role="status">Загружаем аккаунты…</p>
       )}
       {users?.length === 0 && (
-        <Empty title={query ? "Аккаунты не найдены" : "Нет аккаунтов"} />
+        <Empty
+          title={query || state ? "Аккаунты не найдены" : "Нет аккаунтов"}
+        />
       )}
       {users && users.length > 0 && (
         <ul className="workspace-list" aria-label="Аккаунты сервиса">
@@ -223,7 +238,7 @@ export function People({
                     checked={withProject}
                     onChange={(event) => setWithProject(event.target.checked)}
                   />
-                  Добавить в проект «{project.name}»
+                  <span>Добавить в проект «{project.name}»</span>
                 </label>
                 {withProject && <RoleSelect name="projectRole" role="guest" />}
               </>

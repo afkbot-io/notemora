@@ -86,10 +86,13 @@ test("show block highlights its target while keeping the discussion and draft op
     existing: true,
     belowFold: true,
   });
+  await page.setViewportSize({ width: 2000, height: 900 });
+  await page.addStyleTag({ content: "main { margin-left: 60vw; }" });
   await panel.locator(".row").click();
   await panel
     .getByRole("textbox", { name: "Ответить", exact: true })
     .fill("Сохранить черновик");
+  const panelBefore = await panel.boundingBox();
   await page.clock.install();
   await panel
     .getByRole("button", { name: "Показать блок", exact: true })
@@ -100,12 +103,15 @@ test("show block highlights its target while keeping the discussion and draft op
   ).toHaveValue("Сохранить черновик");
   const reveal = widget.locator('[data-review-highlight="reveal"]');
   await expectAligned(reveal, target);
+  expect(await panel.boundingBox()).toEqual(panelBefore);
   await page.evaluate(() => window.scrollBy(0, 60));
   await expectAligned(reveal, target);
+  expect(await panel.boundingBox()).toEqual(panelBefore);
   await page.clock.fastForward(1000);
   await expect(reveal).toBeVisible();
   await page.clock.fastForward(4000);
   await expect(reveal).toHaveCount(0);
+  expect(await panel.boundingBox()).toEqual(panelBefore);
   await expect(
     panel.getByRole("textbox", { name: "Ответить", exact: true }),
   ).toHaveValue("Сохранить черновик");

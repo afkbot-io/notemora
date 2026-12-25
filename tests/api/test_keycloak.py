@@ -17,7 +17,7 @@ def test_keycloak_is_optional(api):
 def test_keycloak_proof_links_existing_account_only_after_password(api, project, monkeypatch):
     client, app = api
     settings = app.state.settings
-    settings.keycloak_issuer = "https://id.example.test/auth/realms/gitmora"
+    settings.keycloak_issuer = "https://id.example.test/auth/realms/example"
     settings.keycloak_client_id = "notemora"
     settings.keycloak_client_secret = SecretStr("fixture-secret")
     monkeypatch.setattr(keycloak_routes, "subject_for_code", lambda *args: "existing-subject")
@@ -58,3 +58,38 @@ def test_keycloak_proof_links_existing_account_only_after_password(api, project,
         )
         assert callback.headers["location"] == "/sites?x=1"
         assert browser.get("/api/auth/me").json()["user"]["id"] == me["id"]
+
+
+def test_timeout_consumes_flow_and_allows_new_login(api, monkeypatch):
+    """После таймаута старый state одноразовый, новый вход работает."""
+    import httpx
+
+    client, app = api
+    settings = app.state.settings
+    settings.keycloak_issuer = "https://id.example.test/realms/test"
+    settings.keycloak_client_id = "notemora"
+    settings.keycloak_client_secret = SecretStr("fixture")
+
+    def timeout(*args):
+        raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(keycloak_routes, "subject_for_code", timeout)
+    with TestClient(app, headers=client.headers) as browser:
+
+        def begin():
+            result = browser.get("/api/auth/keycloak/login", follow_redirects=False)
+            return parse_qs(urlsplit(result.headers["location"]).query)["state"][0]
+
+        def finish(state):
+            return browser.get(
+                "/api/auth/keycloak/callback",
+                params={"state": state, "code": "sample"},
+                follow_redirects=False,
+            ).headers["location"]
+
+        state = begin()
+        assert finish(state) == "/?keycloak=failed"
+        monkeypatch.setattr(keycloak_routes, "subject_for_code", lambda *args: "test")
+        assert finish(state) == "/?keycloak=failed"
+        assert browser.get("/api/auth/me").status_code == 401
+        assert finish(begin()) == "/?keycloak=link"

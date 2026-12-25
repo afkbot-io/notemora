@@ -16,24 +16,26 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from .account_schemas import UserCreate
 from .admin import create_user, set_password
 from .auth import bootstrap_owner
 from .config import Settings
-from .keycloak import CALLBACK_PATH
 from .reviews import purge_expired
 from .roles import PROJECT_ROLES
-from .schemas import UserCreate
+from .site_documents import CONTENT_PREFIX
 from .storage import Storage
 
 
-class KeycloakAccessLog(logging.Filter):
-    """Исключает OAuth-код и state из строки журнала доступа."""
+class PrivateAccessLog(logging.Filter):
+    """Скрывает параметры запроса и идентификатор просмотра сайта."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
         if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
-            if args[2].partition("?")[0] == CALLBACK_PATH:
-                record.args = (*args[:2], CALLBACK_PATH, *args[3:])
+            path = args[2].partition("?")[0]
+            if path.startswith(CONTENT_PREFIX):
+                path = CONTENT_PREFIX
+            record.args = (*args[:2], path, *args[3:])
         return True
 
 
@@ -41,8 +43,8 @@ def serve() -> None:
     """Запускает API только на заданном адресе, без автоматических миграций."""
     settings = Settings()
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
-    log_config["filters"] = {"keycloak": {"()": KeycloakAccessLog}}
-    log_config["handlers"]["access"]["filters"] = ["keycloak"]
+    log_config["filters"] = {"privacy": {"()": PrivateAccessLog}}
+    log_config["handlers"]["access"]["filters"] = ["privacy"]
     uvicorn.run(
         "review_platform.app:create_app",
         factory=True,

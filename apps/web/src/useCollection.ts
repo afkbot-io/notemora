@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
-import type { z } from "zod";
+import type { z } from "zod/mini";
 import { message, request } from "./api";
 
 /** Прерывает устаревшие запросы и хранит результат вместе с адресом коллекции. */
-export function useCollection<T>(path: string | null, schema: z.ZodType<T>) {
+export function useCollection<T>(
+  path: string | null,
+  schema: z.ZodMiniType<T>,
+) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{
     path: string;

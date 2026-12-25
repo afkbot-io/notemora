@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager, suppress
 from html import escape
 
@@ -10,17 +11,29 @@ from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
 
-from . import auth_routes, keycloak_routes, project_routes, review_routes, site_folders, site_routes
+from . import (
+    auth_routes,
+    group_routes,
+    keycloak_routes,
+    notification_routes,
+    project_routes,
+    review_routes,
+    site_folders,
+    site_review_routes,
+    site_routes,
+    site_sandbox,
+)
 from .config import Settings
 from .models import ProjectOrigin
 from .remote_mcp import RemoteMcp, remote_mcp_lifespan
 from .reviews import purge_expired
 from .sites import MAX_ARCHIVE, MAX_FILES_BODY, sandbox_review_path
-from .storage import Storage
+from .storage import MAX_UPLOAD, Storage
 
 LOGGER = logging.getLogger(__name__)
 CABINET_CSP = (
@@ -28,6 +41,21 @@ CABINET_CSP = (
     "connect-src 'self'; font-src 'self'; frame-src 'self'; frame-ancestors 'none'; "
     "base-uri 'self'; form-action 'self'; object-src 'none'"
 )
+
+
+def request_limit(path: str, method: str) -> int:
+    """Учитывает служебные поля multipart сверх допустимого размера файла."""
+    limit = MAX_UPLOAD + 1024 * 1024 if path.endswith("/attachments") else 32 * 1024
+    if method in {"POST", "PUT"} and path.startswith("/api/v1/projects/"):
+        segments = path.split("/")
+        if len(segments) in {7, 8} and segments[5] == "sites" and segments[-1] == "files":
+            limit = MAX_FILES_BODY
+        elif len(segments) in {6, 7} and segments[5] == "sites":
+            limit = MAX_ARCHIVE + 64 * 1024
+    if path == "/mcp" and method == "POST":
+        limit = MAX_FILES_BODY
+
+    return limit
 
 
 class PlatformMiddleware:
@@ -76,15 +104,7 @@ class PlatformMiddleware:
                 {}, status_code=200 if allowed else 403, headers=response_headers
             )(scope, receive, send)
         received = 0
-        limit = 6 * 1024 * 1024 if path.endswith("/attachments") else 32 * 1024
-        if scope["method"] in {"POST", "PUT"} and path.startswith("/api/v1/projects/"):
-            segments = path.split("/")
-            if len(segments) in {7, 8} and segments[5] == "sites" and segments[-1] == "files":
-                limit = MAX_FILES_BODY
-            elif len(segments) in {6, 7} and segments[5] == "sites":
-                limit = MAX_ARCHIVE + 64 * 1024
-        if path == "/mcp" and scope["method"] == "POST":
-            limit = MAX_FILES_BODY
+        limit = request_limit(path, scope["method"])
 
         async def limited_receive():
             nonlocal received
@@ -191,21 +211,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.add_middleware(PlatformMiddleware, engine=engine, settings=settings)
-    app.add_middleware(site_routes.SiteSandboxMiddleware, engine=engine, settings=settings)
+    app.add_middleware(site_sandbox.SiteSandboxMiddleware, engine=engine, settings=settings)
     app.include_router(auth_routes.router)
     app.include_router(keycloak_routes.router)
-    from .group_routes import router as group_router
 
     app.include_router(project_routes.router)
-    app.include_router(group_router)
+    app.include_router(group_routes.router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)
+    app.include_router(site_sandbox.router)
     app.include_router(site_folders.router)
-    from .notification_routes import router as notification_router
-    from .site_review_routes import router as site_review_router
 
-    app.include_router(site_review_router)
-    app.include_router(notification_router)
+    app.include_router(site_review_routes.router)
+    app.include_router(notification_routes.router)
     app.router.routes.append(Route("/mcp", RemoteMcp(), methods=["GET", "POST", "DELETE"]))
 
     @app.get("/healthz")
@@ -225,6 +243,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(503, "База данных недоступна") from error
         return {"status": "ok"}
 
+    mount_cabinet(app, settings)
+    return app
+
+
+class CabinetAssets(StaticFiles):
+    """Долгий кеш только для неизменяемых файлов сборки Vite с хешем."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in {200, 304} and re.fullmatch(
+            r"[\w.-]+-[a-zA-Z0-9_-]{8}\.(?:js|css)", path
+        ):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
+def mount_cabinet(app: FastAPI, settings: Settings) -> None:
+    """Регистрирует только доступные ресурсы собранного кабинета."""
     dist = settings.web_dist
     if (dist / "index.html").exists():
         origin = escape(settings.web_origin)
@@ -232,13 +268,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             (dist / "index.html")
             .read_text(encoding="utf-8")
             .replace('property="og:url" content="/"', f'property="og:url" content="{origin}/"')
+            .replace('name="twitter:image" content="/', f'name="twitter:image" content="{origin}/')
             .replace('property="og:image" content="/', f'property="og:image" content="{origin}/')
         )
         if (dist / "assets").exists():
-            app.mount("/assets", StaticFiles(directory=dist / "assets"))
+            app.mount("/assets", CabinetAssets(directory=dist / "assets"))
         if (dist / "sdk").exists():
             app.mount("/sdk", StaticFiles(directory=dist / "sdk"))
 
+        @app.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/manifest.webmanifest", methods=["GET", "HEAD"], include_in_schema=False)
         @app.api_route("/favicon.svg", methods=["GET", "HEAD"], include_in_schema=False)
         @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
         @app.api_route("/apple-touch-icon.png", methods=["GET", "HEAD"], include_in_schema=False)
@@ -262,6 +301,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/authorize")
         @app.get("/sites", include_in_schema=False)
         @app.get("/sites/{site_path:path}", include_in_schema=False)
+        @app.get("/appearance", include_in_schema=False)
+        @app.get("/my-work", include_in_schema=False)
         @app.get("/notifications", include_in_schema=False)
         @app.get("/projects", include_in_schema=False)
         @app.get("/people", include_in_schema=False)
@@ -276,5 +317,3 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "Content-Security-Policy": CABINET_CSP,
                 },
             )
-
-    return app

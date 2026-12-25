@@ -4,10 +4,10 @@ from sqlalchemy import Engine, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .account_schemas import UserCreate
 from .auth import PASSWORDS, user_json
 from .models import Credential, Invitation, Membership, Project, User
 from .roles import PROJECT_ROLES
-from .schemas import UserCreate
 
 
 def password_hash(password: str) -> str:

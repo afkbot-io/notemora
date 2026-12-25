@@ -189,6 +189,7 @@ class SandboxDocument(HTMLParser):
         if not self.asset_base.endswith("/"):
             self.asset_base += "/"
         self.output: list[str] = []
+        self.widget = True
         self.bootstrap_added = False
         self.in_style = False
 
@@ -199,7 +200,11 @@ class SandboxDocument(HTMLParser):
         self.output.append(
             f'<base href="{escape(self.asset_base, quote=True)}">'
             f'<script crossorigin="use-credentials" src="{self.prefix}__notemora/runtime.js"></script>'
-            f'<script type="module" crossorigin="use-credentials" src="{self.prefix}__notemora/widget.js"></script>'
+            + (
+                f'<script type="module" crossorigin="use-credentials" src="{self.prefix}__notemora/widget.js"></script>'
+                if self.widget
+                else ""
+            )
         )
 
     def asset_url(self, value: str) -> str:

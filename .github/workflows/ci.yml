@@ -37,7 +37,7 @@ jobs:
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest tests/api
+      - run: uv run pytest tests/api --cov=review_platform --cov=review_mcp --cov-report=term
   web:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

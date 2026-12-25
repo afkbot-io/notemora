@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import { date, message, request, siteReviewSchema } from "./api";
 import type { SiteReview } from "./api";
 import { CopyButton, Modal, Notice } from "./ui";
 
 const pageSchema = z.object({
   items: z.array(siteReviewSchema),
-  nextOffset: z.number().nullable(),
+  nextOffset: z.nullable(z.number()),
 });
 
 export function SiteReviews({

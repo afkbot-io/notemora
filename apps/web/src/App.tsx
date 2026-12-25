@@ -1,5 +1,6 @@
+import { Icon } from "./Icon";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import {
   ApiError,
   meSchema,
@@ -27,14 +28,19 @@ const Tokens = lazy(() =>
 const Discussions = lazy(() =>
   import("./Discussions").then((m) => ({ default: m.Discussions })),
 );
-const Notifications = lazy(() => import("./Notifications"));
+const MyWork = lazy(() => import("./MyWork"));
+import { Appearance } from "./Appearance";
+const Sessions = lazy(() =>
+  import("./Access").then((m) => ({ default: m.Sessions })),
+);
 const Sites = lazy(() => import("./Sites").then((m) => ({ default: m.Sites })));
 const SiteViewer = lazy(() =>
   import("./SiteViewer").then((m) => ({ default: m.SiteViewer })),
 );
 type Tab =
   | "threads"
-  | "notifications"
+  | "work"
+  | "appearance"
   | "sites"
   | "projects"
   | "people"
@@ -43,7 +49,8 @@ type Tab =
   | "tokens";
 const tabPaths = {
   threads: "/",
-  notifications: "/notifications",
+  work: "/my-work",
+  appearance: "/appearance",
   sites: "/sites",
   projects: "/projects",
   people: "/people",
@@ -53,9 +60,10 @@ const tabPaths = {
 } satisfies Record<Tab, string>;
 const labels: Record<Tab, string> = {
   threads: "Обсуждения",
-  notifications: "Уведомления",
+  work: "Моя работа",
+  appearance: "Оформление",
   sites: "Сайты",
-  projects: "Проекты",
+  projects: "Настройки проекта",
   people: "Участники",
   groups: "Группы",
   accounts: "Аккаунты",
@@ -63,7 +71,8 @@ const labels: Record<Tab, string> = {
 };
 const tabs: Tab[] = [
   "threads",
-  "notifications",
+  "work",
+  "appearance",
   "sites",
   "projects",
   "people",
@@ -74,6 +83,7 @@ const tabs: Tab[] = [
 
 function currentTab(pathname = location.pathname) {
   const path = pathname.replace(/\/$/, "") || "/";
+  if (path === "/notifications") return "work";
   return tabs.find((tab) => tabPaths[tab] === path);
 }
 
@@ -103,12 +113,21 @@ export function App() {
   const route = new URL(navigation);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const requestedProject = route.searchParams.get("project");
+  const [projectSearch, setProjectSearch] = useState("");
+  const term = projectSearch.trim().toLocaleLowerCase();
+  const options = projects?.filter(
+    (item) =>
+      !term ||
+      [item.name, item.id, ...item.origins].some((value) =>
+        value.toLocaleLowerCase().includes(term),
+      ),
+  );
   const preferred = me ? savedProject(me.user.id) : null;
-  const project =
-    projects?.find((item) => item.id === requestedProject) ??
-    projects?.find((item) => item.id === preferred) ??
-    projects?.[0];
+  const project = requestedProject
+    ? projects?.find((item) => item.id === requestedProject)
+    : (projects?.find((item) => item.id === preferred) ?? projects?.[0]);
   const projectId = project?.id ?? "";
+  const missingProject = Boolean(requestedProject && !project);
   const canEditGroups = Boolean(
     me?.user.owner || projects?.some(({ role }) => role === "owner"),
   );
@@ -138,12 +157,11 @@ export function App() {
     if (location.pathname + location.search !== path)
       history.pushState(null, "", path);
     setNavigation(location.href);
-    setError("");
+    if (projects) setError("");
   }
   useEffect(() => {
     function restoreTab() {
       setNavigation(location.href);
-      setError("");
     }
     addEventListener("popstate", restoreTab);
     return () => removeEventListener("popstate", restoreTab);
@@ -229,10 +247,43 @@ export function App() {
     }
     setMe(null);
     setProjects(null);
+    setProjectSearch("");
     setCsrf("");
   }
   const scope =
     requestedProject && requestedProject !== projectId ? "" : route.search;
+  const settings = !["threads", "work", "sites", "tokens"].includes(tab);
+  const localTabs: Tab[] = hasProjectPeople
+    ? ["projects", "people"]
+    : ["projects"];
+  const globalTabs: Tab[] = [];
+  if (canEditGroups) globalTabs.push("groups");
+  if (me.user.owner) globalTabs.push("accounts");
+  function navItem(
+    key: Tab,
+    label = labels[key],
+    active = tab === key,
+    icon?: "agent" | "settings" | "work" | "threads" | "sites",
+  ) {
+    return (
+      <a
+        key={key}
+        title={icon ? label : undefined}
+        className={active ? "nav-item active" : "nav-item"}
+        href={tabLink(key, projectId)}
+        aria-current={active ? "page" : undefined}
+        onClick={(event) => {
+          if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+            return;
+          event.preventDefault();
+          openTab(key);
+        }}
+      >
+        {icon && <Icon name={icon} />}
+        <span>{label}</span>
+      </a>
+    );
+  }
   const noProject = <p className="workspace-empty">Нет доступных проектов.</p>;
   return (
     <div className="app-layout">
@@ -243,57 +294,82 @@ export function App() {
         <a className="brand" href="/" translate="no">
           <span className="brand-mark">n</span>Notemora
         </a>
-        {projects && projects.length > 0 && (
-          <label className="workspace-project">
-            Проект
-            <select
-              value={projectId}
-              onChange={(event) => openTab(tab, event.target.value)}
-            >
-              {projects.map((item) => (
-                <option value={item.id} key={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
+        {projects && projects.length > 5 && (
+          <input
+            className="project-search"
+            type="search"
+            aria-label="Поиск проектов"
+            placeholder="Название, ID или адрес"
+            value={projectSearch}
+            onChange={(event) => setProjectSearch(event.target.value)}
+          />
         )}
-        <nav aria-label="Разделы">
-          {tabs
-            .filter(
-              (key) =>
-                (key !== "people" || hasProjectPeople) &&
-                (key !== "groups" || canEditGroups) &&
-                (key !== "accounts" || me.user.owner),
-            )
-            .map((key) => (
-              <a
-                key={key}
-                href={tabLink(key, projectId)}
-                aria-current={tab === key ? "page" : undefined}
-                className={tab === key ? "nav-item active" : "nav-item"}
-                onClick={(event) => {
-                  if (
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  )
-                    return;
-                  event.preventDefault();
-                  openTab(key);
+        <div className="project-switch">
+          {projects && projects.length > 0 && (
+            <label className="workspace-project">
+              Проект
+              <select
+                value={projectId}
+                onChange={(event) => {
+                  setProjectSearch("");
+                  openTab(tab, event.target.value);
                 }}
               >
-                {labels[key]}
-              </a>
-            ))}
+                {missingProject && (
+                  <option value="" disabled>
+                    Выберите проект
+                  </option>
+                )}
+                {project && !options?.includes(project) && (
+                  <option value={project.id}>{project.name}</option>
+                )}
+                {options?.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+              {term && !options?.length && (
+                <span role="status">Проекты не найдены</span>
+              )}
+            </label>
+          )}
+          {me.user.owner && (
+            <button
+              type="button"
+              className="add-project"
+              aria-label="Создать проект"
+              title="Создать проект"
+              onClick={() => openTab("projects", projectId, { create: "1" })}
+            >
+              <Icon name="add" />
+            </button>
+          )}
+        </div>
+        <nav aria-label="Разделы">
+          {navItem("threads", undefined, undefined, "threads")}
+          {navItem("work", undefined, undefined, "work")}
+          {navItem("sites", undefined, undefined, "sites")}
         </nav>
         <div className="sidebar-footer">
-          <strong>{me.user.name}</strong>
-          <span>{me.user.email}</span>
-          <button className="text-button" onClick={() => void logout()}>
-            Выйти
-          </button>
+          <div className="account-links">
+            {navItem("projects", "Настройки", settings, "settings")}
+            {navItem("tokens", undefined, undefined, "agent")}
+          </div>
+          <div className="account-line">
+            <div className="account-info">
+              <strong title={me.user.name}>{me.user.name}</strong>
+              <span title={me.user.email}>{me.user.email}</span>
+            </div>
+            <button
+              className="icon-button"
+              aria-label="Выйти"
+              title="Выйти"
+              onClick={() => void logout()}
+            >
+              <Icon name="exit" />
+            </button>
+          </div>
         </div>
       </aside>
       <main className="workspace" id="main-content" tabIndex={-1}>
@@ -302,6 +378,26 @@ export function App() {
             <h1>{labels[tab]}</h1>
           </div>
         </header>
+        {settings && (
+          <nav aria-label="Настройки" className="settings-tabs">
+            <div>
+              <span>Проект</span>
+              {localTabs.map((key) =>
+                navItem(key, key === "projects" ? "Общие" : labels[key]),
+              )}
+            </div>
+            <div>
+              <span>Личные</span>
+              {navItem("appearance")}
+            </div>
+            {globalTabs.length > 0 && (
+              <div>
+                <span>Платформа</span>
+                {globalTabs.map((key) => navItem(key))}
+              </div>
+            )}
+          </nav>
+        )}
         {error && <Notice>{error}</Notice>}
         {error && !projects && (
           <button
@@ -318,6 +414,13 @@ export function App() {
         <Suspense fallback={<p role="status">Загружаем раздел…</p>}>
           {!projects ? (
             !error && <p role="status">Загружаем проекты…</p>
+          ) : missingProject ? (
+            <div className="workspace-empty">
+              <h2>Проект недоступен</h2>
+              <button onClick={() => openTab("projects", "")}>
+                Открыть проекты
+              </button>
+            </div>
           ) : (
             <>
               {tab === "threads" &&
@@ -326,16 +429,14 @@ export function App() {
                     key={projectId + scope}
                     project={project}
                     filters={scope}
+                    userId={me.user.id}
                   />
                 ) : (
                   noProject
                 ))}
-              {tab === "notifications" &&
-                (project ? (
-                  <Notifications key={project.id} projectId={project.id} />
-                ) : (
-                  noProject
-                ))}
+              {tab === "work" && (
+                <MyWork key={projectId} projectId={projectId} />
+              )}
               {tab === "sites" &&
                 (project ? (
                   <Sites
@@ -354,13 +455,32 @@ export function App() {
                 ))}
               {tab === "projects" && (
                 <Projects
-                  key={projectId}
+                  key={projectId + String(route.searchParams.get("create"))}
+                  creating={route.searchParams.has("create") && me.user.owner}
+                  finishCreate={() => {
+                    history.replaceState(
+                      null,
+                      "",
+                      tabLink("projects", projectId),
+                    );
+                    setNavigation(location.href);
+                  }}
                   project={project}
                   owner={me.user.owner}
                   reload={loadProjects}
+                  onRemoved={() => {
+                    setProjects(
+                      (rows) =>
+                        rows?.filter((row) => row.id !== projectId) ?? null,
+                    );
+                    if (location.href === navigation) {
+                      history.replaceState(null, "", tabLink("projects", ""));
+                      setNavigation(location.href);
+                      setProjectSearch("");
+                    }
+                  }}
                   selectProject={(id) => openTab("projects", id)}
-                  openSites={() => openTab("sites")}
-                  openPeople={() => openTab("people")}
+
                   openGroups={() => openTab("groups")}
                 />
               )}
@@ -398,6 +518,12 @@ export function App() {
                   inviteOnOpen={route.searchParams.get("invite") === "1"}
                   currentUserId={me.user.id}
                 />
+              )}
+              {tab === "appearance" && (
+                <>
+                  <Appearance />
+                  <Sessions />
+                </>
               )}
               {tab === "tokens" && <Tokens projects={projects} />}
             </>

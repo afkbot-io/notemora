@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { z } from "zod";
+import { z } from "zod/mini";
 import { canManageProject, date, message, request, tokenSchema } from "./api";
 import type { Project, Token } from "./api";
 import { CopyButton, Empty, Modal, Notice } from "./ui";
 import { McpSetup } from "./McpSetup";
 
-const scopeLabels = {
+const scopeLabels: Readonly<Record<string, string>> = {
   "comments:read": "Чтение комментариев",
   "screenshots:read": "Просмотр снимков",
   "comments:write": "Ответы и отметки",
@@ -19,6 +19,20 @@ const expirationDate = new Intl.DateTimeFormat("ru", {
 
 export function Tokens({ projects }: { projects: Project[] }) {
   const [tokens, setTokens] = useState<Token[]>([]);
+  const [tokenQuery, setTokenQuery] = useState("");
+  const needle = tokenQuery.trim().toLocaleLowerCase();
+  const matches = tokens.filter((token) =>
+    [
+      token.name,
+      ...token.scopes,
+      ...token.scopes.map((scope) => scopeLabels[scope]),
+      ...(token.projectAccess === "all"
+        ? ["Все доступные проекты"]
+        : token.projectIds.map(
+            (id) => projects.find((p) => p.id === id)?.name,
+          )),
+    ].some((value) => value?.toLocaleLowerCase().includes(needle)),
+  );
   const [creating, setCreating] = useState(false);
   const [projectAccess, setProjectAccess] = useState<"selected" | "all">(
     "selected",
@@ -79,7 +93,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
     try {
       const result = await request(
         "/tokens",
-        tokenSchema.extend({ secret: z.string() }),
+        z.extend(tokenSchema, { secret: z.string() }),
         {
           method: "POST",
           body: {
@@ -133,9 +147,19 @@ export function Tokens({ projects }: { projects: Project[] }) {
           </button>
         </div>
         {error && !creating && !secret && <Notice>{error}</Notice>}
-        {tokens.length ? (
+        {tokens.length > 0 && (
+          <input
+            className="token-search"
+            type="search"
+            aria-label="Поиск токенов"
+            placeholder="Токен, проект или разрешение"
+            value={tokenQuery}
+            onChange={(event) => setTokenQuery(event.target.value)}
+          />
+        )}
+        {matches.length ? (
           <ul className="token-list">
-            {tokens.map((token) => {
+            {matches.map((token) => {
               const expired = Date.parse(token.expiresAt) <= Date.now();
               const scopes = Object.entries(scopeLabels)
                 .filter(([scope]) => token.scopes.includes(scope))
@@ -216,12 +240,16 @@ export function Tokens({ projects }: { projects: Project[] }) {
         ) : (
           <Empty
             title={
-              projects.length ? "Нет токенов" : "Вам пока недоступны проекты"
+              tokens.length
+                ? "Токены не найдены"
+                : projects.length
+                  ? "Нет токенов"
+                  : "Вам пока недоступны проекты"
             }
           />
         )}
       </section>
-      <Sessions />
+
       {creating && (
         <Modal
           title="Новый персональный токен"
@@ -298,7 +326,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
                           name="projects"
                           value={project.id}
                         />
-                        {project.name}
+                        <span>{project.name}</span>
                       </label>
                     ))}
                   </div>
@@ -380,7 +408,7 @@ export function Sessions() {
       id: z.string(),
       createdAt: z.string(),
       expiresAt: z.string(),
-      lastUsedAt: z.string().nullable(),
+      lastUsedAt: z.nullable(z.string()),
       current: z.boolean(),
     }),
   );

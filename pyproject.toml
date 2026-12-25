@@ -26,7 +26,12 @@ review-admin = "review_platform.cli:main"
 review-mcp = "review_mcp.server:main"
 
 [dependency-groups]
-dev = ["pytest>=8.3,<10", "ruff>=0.11,<1", "pytest-cov>=6,<8"]
+dev = [
+    "pytest>=8.3,<10",
+    "ruff>=0.11,<1",
+    "pytest-cov>=6,<8",
+    "httpx2>=2.0.0,<3",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -44,5 +49,8 @@ target-version = "py313"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "C901"]
 ignore = ["E501", "B008"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 18

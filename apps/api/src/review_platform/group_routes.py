@@ -10,10 +10,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .auth import Principal, cabinet, db_session, project_role
+from .auth import Principal, cabinet, db_session, lock_project_access, project_role
 from .group_access import effective_memberships
 from .models import GroupMember, ParticipantGroup, Project, ProjectGroup, Thread, User
-from .project_routes import lock_project_access
+from .time import utcnow
 
 router = APIRouter(prefix="/api")
 project_path = "/projects/{project_id}/groups"
@@ -116,7 +116,11 @@ def group_rows(db: Session, principal: Principal, project_id: str | None) -> lis
         )
         .outerjoin(members, members.c.group_id == ParticipantGroup.id)
         .outerjoin(projects, projects.c.group_id == ParticipantGroup.id)
-        .order_by(ParticipantGroup.normalized_name, ParticipantGroup.id)
+        .order_by(
+            func.greatest(ParticipantGroup.updated_at, ProjectGroup.updated_at).desc().nulls_last(),
+            ParticipantGroup.normalized_name,
+            ParticipantGroup.id,
+        )
     )
     if not principal.user.owner:
         query = query.where(
@@ -257,9 +261,10 @@ def grant_group(
         .values(project_id=project_id, group_id=group.id, role=body.role)
         .on_conflict_do_update(
             index_elements=[ProjectGroup.project_id, ProjectGroup.group_id],
-            set_={"role": body.role},
+            set_={"role": body.role, "updated_at": utcnow()},
         )
     )
+    group.updated_at = utcnow()
     clear_unavailable_assignees(db, group.id, projects=[project_id])
     db.commit()
     return {"ok": True}
@@ -278,6 +283,7 @@ def revoke_group(
             ProjectGroup.project_id == project_id, ProjectGroup.group_id == group.id
         )
     )
+    group.updated_at = utcnow()
     clear_unavailable_assignees(db, group.id, projects=[project_id])
     db.commit()
     return Response(status_code=204)
@@ -299,7 +305,9 @@ def list_members(
         select(User, GroupMember.role)
         .join(GroupMember, GroupMember.user_id == User.id)
         .where(GroupMember.group_id == group.id)
-        .order_by(User.name, User.id)
+        .order_by(
+            func.coalesce(GroupMember.updated_at, User.updated_at, User.created_at).desc(), User.id
+        )
     )
     return [
         {"id": user.id, "name": user.name, "email": user.email, "role": role} for user, role in rows
@@ -324,9 +332,11 @@ def set_member(
         insert(GroupMember)
         .values(group_id=group.id, user_id=user.id, role=body.role)
         .on_conflict_do_update(
-            index_elements=[GroupMember.group_id, GroupMember.user_id], set_={"role": body.role}
+            index_elements=[GroupMember.group_id, GroupMember.user_id],
+            set_={"role": body.role, "updated_at": utcnow()},
         )
     )
+    group.updated_at = utcnow()
     clear_unavailable_assignees(db, group.id, user.id)
     db.commit()
     return {"ok": True}
@@ -352,6 +362,7 @@ def remove_member(
             GroupMember.group_id == group.id, GroupMember.user_id == str(user_id)
         )
     )
+    group.updated_at = utcnow()
     clear_unavailable_assignees(db, group.id, str(user_id))
     db.commit()
     return Response(status_code=204)

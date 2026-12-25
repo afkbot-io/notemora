@@ -84,6 +84,20 @@ async function mockService(
       expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
     }
     if (cabinet || dashboard) {
+      if (
+        [
+          "/manifest.webmanifest",
+          "/sw.js",
+          "/apple-touch-icon.png",
+          "/favicon.ico",
+          "/favicon.svg",
+        ].includes(url.pathname)
+      )
+        return route.fulfill({
+          path: fileURLToPath(
+            new URL("../../apps/web/dist" + url.pathname, import.meta.url),
+          ),
+        });
       if (url.pathname === "/authorize") {
         expect(await request.headerValue("referer")).toBeNull();
       }
@@ -196,12 +210,25 @@ async function mockService(
       url.pathname.endsWith(`/threads/${thread.id}/comments`)
     ) {
       const { body, parentCommentId } = request.postDataJSON();
+      expect(request.postDataJSON().attachmentIds).toEqual([]);
+      expect(request.postDataJSON().captureState).toBe("none");
       expect(parentCommentId).toBe(thread.comments[0].id);
       thread.comments.push({
         ...thread.comments[0],
         id: "comment-answer",
         body,
         parentCommentId,
+        captureState: "captured",
+        attachments: [
+          {
+            id: "legacy-reply",
+            width: 10,
+            height: 10,
+            size: 10,
+            contentType: "image/webp",
+            context: {},
+          },
+        ],
         status: "open",
       });
       return route.fulfill({ status: 201, headers, json: thread });
@@ -230,6 +257,7 @@ export async function openWidget(
   {
     existing = false,
     belowFold = false,
+    screenshots = false,
     signIn = true,
     cabinet = false,
     keycloakEnabled = false,
@@ -280,7 +308,7 @@ export async function openWidget(
       body: `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SDK fixture</title>
       <style>body{margin:0;background:#f5f7fb;font:16px/1.5 system-ui;color:#182438;min-height:2200px}main{margin:96px 24px;width:min(340px,calc(100vw - 48px))}article{padding:24px;background:white;border:1px solid #dce3ef;border-radius:14px;margin:24px 0}h1{font-size:24px}button{padding:12px;border:1px solid #bcc9de;border-radius:10px;background:white;font:inherit;cursor:pointer}#delivery{margin-top:${belowFold ? 1400 : 24}px}#confirm{margin-top:48px}input{display:block;padding:12px;margin-top:32px;width:100%;box-sizing:border-box}</style>
       <main><h1>Оформление заказа</h1><article id="delivery" data-review-id="delivery" data-review-label="Способ получения"><h2>Доставка</h2><button id="nested">Изменить адрес</button></article><button id="confirm" data-review-id="confirm" data-review-label="Подтвердить заказ">Подтвердить заказ</button><input aria-label="Поле страницы"></main>
-      <script type="module">import{initReview}from'/sdk/review.js';window.pageKey=${JSON.stringify(pageKey)};window.review=initReview({serviceUrl:${JSON.stringify(service)},projectId:'synthetic-ui',surface:${JSON.stringify(surface)},build:'fixture',screenshots:false,page:()=>({key:window.pageKey,title:'Оформление заказа'})});document.querySelector('#confirm').addEventListener('click',()=>{document.body.dataset.activated='true'});</script></html>`,
+      <script type="module">import{initReview}from'/sdk/review.js';window.pageKey=${JSON.stringify(pageKey)};window.review=initReview({serviceUrl:${JSON.stringify(service)},projectId:'synthetic-ui',surface:${JSON.stringify(surface)},build:'fixture',screenshots:${JSON.stringify(screenshots)},page:()=>({key:window.pageKey,title:'Оформление заказа'})});document.querySelector('#confirm').addEventListener('click',()=>{document.body.dataset.activated='true'});</script></html>`,
     });
   });
   await page.goto(embedded ? `${origin}/frame-host` : pageUrl);

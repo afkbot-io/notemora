@@ -12,6 +12,8 @@ import jwt
 
 CALLBACK_PATH = "/api/auth/keycloak/callback"
 FLOW_SECONDS = 600
+TOKEN_BYTES = 32
+TOKEN_LENGTH = len(base64.urlsafe_b64encode(bytes(TOKEN_BYTES)).rstrip(b"="))
 
 
 def validate_config(issuer: str, client_id: str, secret: str, production: bool) -> None:
@@ -43,7 +45,7 @@ def validate_config(issuer: str, client_id: str, secret: str, production: bool) 
 
 
 def random_token() -> str:
-    return token_urlsafe(32)
+    return token_urlsafe(TOKEN_BYTES)
 
 
 def local_target(raw: str) -> str:

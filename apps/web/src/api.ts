@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { defaultDurationDays } from "./site-limits";
+import { z } from "zod/mini";
 
 export const userSchema = z.object({
   id: z.string(),
@@ -9,12 +10,7 @@ export const userSchema = z.object({
   state: z.enum(["active", "invited", "disabled"]),
 });
 export const meSchema = z.object({ user: userSchema, csrfToken: z.string() });
-export const projectRoleSchema = z.enum([
-  "guest",
-  "member",
-  "moderator",
-  "owner",
-]);
+const projectRoleSchema = z.enum(["guest", "member", "moderator", "owner"]);
 export type ProjectRole = z.infer<typeof projectRoleSchema>;
 export const projectRoleLabels: Record<ProjectRole, string> = {
   guest: "Гость",
@@ -23,10 +19,10 @@ export const projectRoleLabels: Record<ProjectRole, string> = {
   owner: "Администратор проекта",
 };
 export const projectRoleOptions = ["guest", "member", "owner"] as const;
-export const projectMemberSchema = userSchema.extend({
+export const projectMemberSchema = z.extend(userSchema, {
   role: projectRoleSchema,
-  effectiveRole: projectRoleSchema.optional(),
-  direct: z.boolean().optional(),
+  effectiveRole: z.optional(projectRoleSchema),
+  direct: z.optional(z.boolean()),
 });
 
 export function canManageProject(role: ProjectRole): boolean {
@@ -42,7 +38,7 @@ export const projectSchema = z.object({
 const groupSchema = z.object({
   id: z.string(),
   name: z.string(),
-  role: z.enum(["guest", "member"]).nullable(),
+  role: z.nullable(z.enum(["guest", "member"])),
   editable: z.boolean(),
   memberCount: z.number(),
   projectCount: z.number(),
@@ -54,32 +50,36 @@ export const tokenSchema = z.object({
   id: z.string(),
   name: z.string(),
   projectIds: z.array(z.string()),
-  projectAccess: z.enum(["selected", "all"]).default("selected"),
+  projectAccess: z._default(z.enum(["selected", "all"]), "selected"),
   scopes: z.array(z.string()),
   createdAt: z.string(),
   expiresAt: z.string(),
-  lastUsedAt: z.string().nullable(),
+  lastUsedAt: z.nullable(z.string()),
   revoked: z.boolean(),
 });
 export const siteFolderSchema = z.object({
   id: z.string(),
   name: z.string(),
-  parentId: z.string().nullable(),
+  parentId: z.nullable(z.string()),
 });
 export type SiteFolder = z.infer<typeof siteFolderSchema>;
-const siteOwnerSchema = userSchema.pick({ id: true, name: true });
+const siteOwnerSchema = z.pick(userSchema, { id: true, name: true });
 export type SiteOwner = z.infer<typeof siteOwnerSchema>;
 export const siteSchema = z.object({
+  coverPath: z.nullish(z.string()),
   id: z.string(),
   projectId: z.string(),
-  folderId: z.string().nullable().default(null),
-  owner: siteOwnerSchema.nullable().default(null),
+  folderId: z._default(z.nullable(z.string()), null),
+  owner: z._default(z.nullable(siteOwnerSchema), null),
+  creator: z._default(z.nullable(siteOwnerSchema), null),
+  publicUrl: z._default(z.nullable(z.url()), null),
   name: z.string(),
   version: z.number(),
   spa: z.boolean(),
-  url: z.string().url().nullable(),
+  url: z.nullable(z.url()),
   publishedAt: z.string(),
-  expiresAt: z.string(),
+  durationDays: z._default(z.int(), defaultDurationDays),
+  expiresAt: z.nullable(z.string()),
 });
 export const attachmentSchema = z.object({
   id: z.string(),
@@ -94,44 +94,44 @@ export const siteReviewSchema = z.object({
   name: z.string(),
   siteId: z.string(),
   siteName: z.string(),
-  siteUrl: z.string().url().nullable(),
+  siteUrl: z.nullable(z.url()),
   siteVersion: z.number(),
   startedVersion: z.number(),
   createdAt: z.string(),
-  closedAt: z.string().nullable(),
+  closedAt: z.nullable(z.string()),
 });
 export type SiteReview = z.infer<typeof siteReviewSchema>;
 
 export const threadSchema = z.object({
   id: z.string(),
-  reviewId: z.string().nullish(),
-  reviewClosed: z.boolean().optional(),
-  siteVersion: z.number().int().positive().nullish(),
-  assignee: z.object({ id: z.string(), name: z.string() }).nullish(),
+  reviewId: z.nullish(z.string()),
+  reviewClosed: z.optional(z.boolean()),
+  siteVersion: z.nullish(z.int().check(z.positive())),
+  assignee: z.nullish(z.object({ id: z.string(), name: z.string() })),
   context: z.object({
     pageTitle: z.string(),
     pageKey: z.string(),
     surface: z.string(),
-    siteId: z.string().optional(),
-    siteName: z.string().optional(),
-    sitePath: z.string().optional(),
+    siteId: z.optional(z.string()),
+    siteName: z.optional(z.string()),
+    sitePath: z.optional(z.string()),
     build: z.string(),
-    url: z.string().optional(),
+    url: z.optional(z.string()),
   }),
   anchor: z.object({ label: z.string(), selector: z.string() }),
   comments: z.array(
     z.object({
       id: z.string(),
       body: z.string(),
-      parentCommentId: z.string().nullish(),
-      status: z.enum(["open", "fixed", "confirmed"]).optional(),
+      parentCommentId: z.nullish(z.string()),
+      status: z.optional(z.enum(["open", "fixed", "confirmed"])),
       author: z.object({ name: z.string(), id: z.string() }),
       createdAt: z.string(),
       expiresAt: z.string(),
       canDelete: z.boolean(),
-      canSetStatus: z.boolean().optional(),
+      canSetStatus: z.optional(z.boolean()),
       captureState: z.string(),
-      siteVersion: z.number().nullish(),
+      siteVersion: z.nullish(z.number()),
       attachments: z.array(attachmentSchema),
     }),
   ),
@@ -162,7 +162,7 @@ export class ApiError extends Error {
 /** Запросы кабинета используют HttpOnly cookie и отдельный CSRF; результаты проверяются схемой. */
 export async function request<T>(
   path: string,
-  schema: z.ZodType<T>,
+  schema: z.ZodMiniType<T>,
   options: { method?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   const body = options.body;

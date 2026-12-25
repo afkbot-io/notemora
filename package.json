@@ -11,9 +11,9 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build": "npm run build -w @notemora/sdk && npm run build -w @notemora/web && node scripts/copy-sdk.mjs",
+    "build": "npm run build -w @notemora/sdk && npm run build -w @notemora/web && node scripts/copy-sdk.mjs && node scripts/check-entry.mjs",
     "typecheck": "npm run typecheck --workspaces",
-    "test": "npm run build -w @notemora/sdk && node --experimental-strip-types --test tests/sdk/*.test.mjs",
+    "test": "node scripts/check-boundaries.mjs && npm run build -w @notemora/sdk && node --experimental-strip-types --test tests/sdk/*.test.mjs",
     "test:browser": "npm run build -w @notemora/sdk && npm run build -w @notemora/web && playwright test",
     "format": "prettier --write apps/web packages/sdk scripts/*.mjs tests/browser playwright.config.mjs *.json",
     "format:check": "prettier --check apps/web packages/sdk scripts/*.mjs tests/browser playwright.config.mjs *.json",

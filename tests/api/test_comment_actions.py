@@ -80,3 +80,24 @@ def test_comment_status_is_shared_and_requires_write_access(api, project):
     assert client.put(url.replace(project["id"], other["id"]), json=fixed).status_code == 404
     assert client.delete(path + f"/comments/{comment['id']}").status_code == 204
     assert client.put(url, json=fixed).status_code == 404
+
+
+def test_filter_by_live_comment_status_preserves_thread(api, project):
+    client, app = api
+    base = f"/api/v1/projects/{project['id']}"
+    url = base + "/threads"
+    thread = client.post(url, json=new_comment()).json()
+    comment = thread["comments"][0]
+    assert client.get(url + "?status=confirmed").json()["threads"] == []
+    assert client.get(url + "?status=unsupported").status_code == 422
+    client.put(base + f"/comments/{comment['id']}/status", json={"mark": "fixed", "checked": True})
+    assert client.get(url + "?status=open").json()["threads"] == []
+    reply = {"body": "Второй вопрос", "requestId": str(uuid4())}
+    assert client.post(url + f"/{thread['id']}/comments", json=reply).status_code == 201
+    for status in ("fixed", "open"):
+        rows = client.get(url, params={"status": status}).json()["threads"]
+        assert [c["status"] for c in rows[0]["comments"]] == ["fixed", "open"]
+    with Session(app.state.engine) as db:
+        db.get(Comment, comment["id"]).expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+    assert client.get(url + "?status=fixed").json()["threads"] == []

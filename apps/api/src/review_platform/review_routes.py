@@ -16,7 +16,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from sqlalchemy import exists, func, or_, select, true, tuple_
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from .auth import (
@@ -33,12 +33,17 @@ from .models import (
     Attachment,
     Comment,
     Project,
-    PublishedSite,
     ReviewNotification,
-    SiteReview,
     Thread,
     User,
     identifier,
+)
+from .review_schemas import (
+    CaptureContext,
+    CommentStatusUpdate,
+    CreateThread,
+    Reply,
+    ThreadAssigneeUpdate,
 )
 from .reviews import (
     add_message,
@@ -50,17 +55,11 @@ from .reviews import (
     visible_thread,
 )
 from .roles import can_manage_project
-from .schemas import CaptureContext, CommentStatusUpdate, CreateThread, Reply, ThreadAssigneeUpdate
 from .storage import MAX_UPLOAD, normalize_image
+from .thread_query import thread_page
 from .time import utcnow
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}")
-UPPER_CYRILLIC = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
-
-
-def search_text(column, pattern: str):
-    """Поиск по кириллице остаётся регистронезависимым при LC_COLLATE=C."""
-    return func.translate(column, UPPER_CYRILLIC, UPPER_CYRILLIC.lower()).ilike(pattern)
 
 
 @router.get("/session")
@@ -83,9 +82,11 @@ def threads(
     search: str = Query(default="", max_length=200, pattern=r"^[^\x00]*$"),
     page_key: str | None = Query(default=None, alias="pageKey", max_length=300),
     site_id: UUID | None = Query(default=None, alias="siteId"),
+    site_version: int | None = Query(default=None, alias="siteVersion", ge=1, le=2147483647),
     review_id: UUID | None = Query(default=None, alias="reviewId"),
     archived: bool = False,
     assignee: UUID | Literal["me", "unassigned"] | None = None,
+    status: Literal["open", "fixed", "confirmed"] | None = None,
     cursor: UUID | None = None,
     principal: Principal = Depends(authenticate),
     db: Session = Depends(db_session),
@@ -94,80 +95,23 @@ def threads(
     role = project_role(db, principal, project_id)
     require_scope(principal, "comments:read")
     now = utcnow()
-    activity = (
-        select(Comment.created_at.label("latest"))
-        .where(Comment.thread_id == Thread.id, Comment.expires_at > now)
-        .order_by(Comment.created_at.desc())
-        .limit(1)
-        .lateral()
+    rows, next_cursor = thread_page(
+        db,
+        principal,
+        project_id,
+        now,
+        surface=surface,
+        search=search,
+        page_key=page_key,
+        site_id=site_id,
+        site_version=site_version,
+        review_id=review_id,
+        archived=archived,
+        assignee=assignee,
+        status=status,
+        cursor=cursor,
     )
-    query = (
-        select(Thread)
-        .join(activity, true())
-        .where(Thread.project_id == project_id, visible_thread(principal))
-        .order_by(activity.c.latest.desc(), Thread.id.desc())
-    )
-    if surface:
-        if surface not in {"app", "storybook", "site"}:
-            raise HTTPException(422, "Неизвестная поверхность")
-        query = query.where(Thread.surface == surface)
-    if page_key:
-        query = query.where(Thread.page_key == page_key)
-    if site_id:
-        query = query.where(Thread.context["siteId"].as_string() == str(site_id))
-    closed_review = exists().where(
-        SiteReview.id == Thread.review_id, SiteReview.closed_at.is_not(None)
-    )
-    if principal.credential.kind == "widget":
-        query = query.where(~closed_review)
-    elif review_id:
-        query = query.where(Thread.review_id == str(review_id))
-    else:
-        query = query.where(closed_review if archived else ~closed_review)
-    if assignee == "unassigned":
-        query = query.where(Thread.assignee_id.is_(None))
-    elif assignee is not None:
-        user_id = principal.user.id if assignee == "me" else str(assignee)
-        query = query.where(Thread.assignee_id == user_id)
-    if search := search.strip():
-        pattern = (
-            "%" + search.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        )
-        query = query.where(
-            or_(
-                search_text(Thread.context["pageTitle"].as_string(), pattern),
-                search_text(Thread.context["siteName"].as_string(), pattern),
-                search_text(Thread.page_key, pattern),
-                search_text(Thread.anchor["label"].as_string(), pattern),
-                exists().where(
-                    PublishedSite.project_id == project_id,
-                    PublishedSite.id == Thread.context["siteId"].as_string(),
-                    search_text(PublishedSite.name, pattern),
-                ),
-                exists().where(
-                    Comment.thread_id == Thread.id,
-                    Comment.expires_at > now,
-                    or_(
-                        search_text(Comment.body, pattern),
-                        exists().where(User.id == Comment.user_id, search_text(User.name, pattern)),
-                    ),
-                ),
-            )
-        )
-    if cursor:
-        cursor_activity = db.scalar(
-            query.with_only_columns(activity.c.latest)
-            .where(Thread.id == str(cursor))
-            .order_by(None)
-        )
-        if cursor_activity is None:
-            raise HTTPException(422, "Список обсуждений изменился. Обновите его.")
-        query = query.where(tuple_(activity.c.latest, Thread.id) < (cursor_activity, str(cursor)))
-    rows = list(db.scalars(query.limit(101)))
-    return {
-        "threads": threads_json(db, rows[:100], principal, role),
-        "nextCursor": rows[99].id if len(rows) > 100 else None,
-    }
+    return {"threads": threads_json(db, rows, principal, role), "nextCursor": next_cursor}
 
 
 @router.get("/threads/{thread_id}")

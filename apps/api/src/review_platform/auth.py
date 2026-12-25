@@ -6,7 +6,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import timedelta
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from pwdlib import PasswordHash
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from .time import utcnow
 PASSWORDS = PasswordHash.recommended()
 DUMMY_HASH = PASSWORDS.hash("unusable-synthetic-password-for-timing")
 TTL = timedelta(days=7)
+SESSION_TTL = timedelta(days=14)
 
 
 def digest(value: str) -> str:
@@ -50,30 +51,35 @@ class Principal:
         )
 
 
-def authenticate(request: Request, db: Session = Depends(db_session)) -> Principal:
-    """Проверяет отзыв/TTL/аккаунт при каждом запросе; cookie-записи требуют CSRF."""
-    header = request.headers.get("Authorization", "")
-    cookie = not header
-    raw = (
-        request.cookies.get(request.app.state.settings.session_cookie_name, "")
-        if cookie
-        else header.removeprefix("Bearer ")
-    )
-    if not raw or (not cookie and not header.startswith("Bearer ")):
-        raise HTTPException(401, "Войдите в сервис комментариев")
-    credential = db.scalar(select(Credential).where(Credential.digest == digest(raw)))
-    if credential is None or credential.revoked or credential.expires_at <= utcnow():
+def _session_identity(db: Session, raw: str, cookie: bool) -> tuple[User, Credential]:
+    """Проверяет действительность учётной записи и способ входа одним запросом."""
+    row = db.execute(
+        select(Credential, User)
+        .outerjoin(User, User.id == Credential.user_id)
+        .where(Credential.digest == digest(raw))
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(401, "Доступ истёк или отозван")
+    credential, user = row
+    if credential.revoked or credential.expires_at <= utcnow():
         raise HTTPException(401, "Доступ истёк или отозван")
     if (cookie and credential.kind != "session") or credential.kind in {
         "site",
         "site-code",
         "frame-code",
         "sandbox",
+        "preview",
     }:
         raise HTTPException(401, "Неверная сессия")
-    user = db.get(User, credential.user_id)
     if user is None or not user.active:
         raise HTTPException(401, "Аккаунт недоступен")
+    return user, credential
+
+
+def _check_request_access(
+    request: Request, db: Session, credential: Credential, cookie: bool
+) -> None:
+    """Проверяет источник, родительскую сессию, сайт и защиту записи через cookie."""
     if cookie and request.headers.get("Origin") not in {
         None,
         request.app.state.settings.web_origin,
@@ -85,7 +91,7 @@ def authenticate(request: Request, db: Session = Depends(db_session)) -> Princip
             raise HTTPException(401, "Основная сессия завершена")
     if credential.kind == "widget":
         if credential.site_id is not None:
-            site = active_site(db, credential.site_id)
+            site = active_site(db, credential.site_id, credential.site_version)
             if site is None or credential.origin != request.app.state.settings.web_origin:
                 raise HTTPException(401, "Сайт недоступен")
         expected = "null" if credential.site_id is not None else credential.origin
@@ -104,6 +110,21 @@ def authenticate(request: Request, db: Session = Depends(db_session)) -> Princip
             request.headers.get("X-CSRF-Token", ""), credential.csrf
         ):
             raise HTTPException(403, "Проверка CSRF не пройдена")
+
+
+def authenticate(request: Request, db: Session = Depends(db_session)) -> Principal:
+    """Проверяет отзыв/TTL/аккаунт при каждом запросе; cookie-записи требуют CSRF."""
+    header = request.headers.get("Authorization", "")
+    cookie = not header
+    raw = (
+        request.cookies.get(request.app.state.settings.session_cookie_name, "")
+        if cookie
+        else header.removeprefix("Bearer ")
+    )
+    if not raw or (not cookie and not header.startswith("Bearer ")):
+        raise HTTPException(401, "Войдите в сервис комментариев")
+    user, credential = _session_identity(db, raw, cookie)
+    _check_request_access(request, db, credential, cookie)
     if credential.last_used_at is None or credential.last_used_at < utcnow() - timedelta(minutes=1):
         credential.last_used_at = utcnow()
         db.commit()
@@ -179,7 +200,7 @@ def new_session(db: Session, user: User) -> tuple[Credential, str]:
         user_id=user.id,
         kind="session",
         csrf=secrets.token_urlsafe(32),
-        expires_at=utcnow() + timedelta(days=14),
+        expires_at=utcnow() + SESSION_TTL,
     )
     db.add(credential)
     db.flush()
@@ -195,3 +216,29 @@ def user_json(user: User) -> dict:
         "owner": user.owner,
         "state": "active" if user.active else "disabled" if user.password_hash else "invited",
     }
+
+
+def lock_project_access(db: Session, principal: Principal, project_id: str) -> Project:
+    """Сериализует изменения членства и проверяет полномочия после получения блокировки."""
+    project = db.get(Project, project_id, with_for_update=True)
+    if project is None:
+        raise HTTPException(404, "Проект недоступен")
+    if project_role(db, principal, project_id) != "owner":
+        raise HTTPException(403, "Нужны права администратора проекта")
+    return project
+
+
+def session_response(request: Request, response: Response, db: Session, user: User) -> dict:
+    """Завершает вход через пароль или Keycloak с единым сроком cookie и сессии."""
+    credential, raw = new_session(db, user)
+    db.commit()
+    response.set_cookie(
+        request.app.state.settings.session_cookie_name,
+        raw,
+        max_age=int(SESSION_TTL.total_seconds()),
+        httponly=True,
+        secure=request.app.state.settings.cookie_secure,
+        samesite="lax",
+        path="/",
+    )
+    return {"user": user_json(user), "csrfToken": credential.csrf}

@@ -1,24 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
-import { z } from "zod";
+import { useSiteFilters } from "./useSiteFilters";
+import { maxArchiveMiB } from "./site-limits";
+import { Icon } from "./Icon";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { z } from "zod/mini";
 import {
   canManageProject,
-  date,
   message,
   request,
   siteFolderSchema,
   siteSchema,
 } from "./api";
 import type { Project, Site, SiteFolder, SiteOwner } from "./api";
-import {
-  allSites,
-  FolderIcon,
-  folderTrail,
-  SiteFolderTree,
-  startSiteDrag,
-} from "./SiteFolderTree";
+import { allSites, folderTrail, SiteFolderTree } from "./SiteFolderTree";
 import type { SiteDrag, SiteLocation } from "./SiteFolderTree";
 import { Empty, Notice } from "./ui";
+import { SiteCard } from "./SiteCard";
+import { ActionMenu } from "./ActionMenu";
 import { CatalogDialog } from "./SiteCatalogDialog";
 import type { CatalogTask } from "./SiteCatalogDialog";
 
@@ -40,9 +38,7 @@ export function Sites({
   const [catalog, setCatalog] = useState<Catalog>();
   const [reload, setReload] = useState(0);
   const catalogRevision = useRef(0);
-  const [picked, setPicked] = useState<SiteLocation>(allSites);
-  const [search, setSearch] = useState("");
-  const [ownerFilter, setOwnerFilter] = useState("");
+  const [preview, setPreview] = useState<string>();
   const [task, setTask] = useState<CatalogTask>();
   const [dragged, setDragged] = useState<SiteDrag>();
   const [busy, setBusy] = useState(false);
@@ -68,43 +64,25 @@ export function Sites({
     return () => controller.abort();
   }, [sitePath, folderPath, reload]);
 
-  const folders = useMemo(
-    () =>
-      new Map(
-        [...(catalog?.folders ?? [])]
-          .sort((a, b) => a.name.localeCompare(b.name, "ru"))
-          .map((folder) => [folder.id, folder]),
-      ),
-    [catalog?.folders],
-  );
-  const sites = catalog?.sites ?? [];
-  const selectedFolder = picked ? folders.get(picked) : undefined;
-  const selected =
-    picked === allSites ? allSites : (selectedFolder?.id ?? null);
-  const breadcrumbs = folderTrail(selectedFolder?.id ?? null, folders);
-  const owners = new Map<string, SiteOwner>();
-  const counts = new Map<SiteLocation, number>([[allSites, sites.length]]);
-  for (const site of sites) {
-    if (site.owner) owners.set(site.owner.id, site.owner);
-    const location =
-      site.folderId && folders.has(site.folderId) ? site.folderId : null;
-    counts.set(location, (counts.get(location) ?? 0) + 1);
-  }
-  const query = search.trim().toLocaleLowerCase();
-  const activeOwner =
-    ownerFilter === "none" || owners.has(ownerFilter) ? ownerFilter : "";
-  const visible = sites.filter(
-    (site) =>
-      (selected === allSites ||
-        selected === site.folderId ||
-        (selected === null && !folders.has(site.folderId ?? ""))) &&
-      (!activeOwner ||
-        (activeOwner === "none"
-          ? !site.owner
-          : site.owner?.id === activeOwner)) &&
-      site.name.toLocaleLowerCase().includes(query),
-  );
-
+  const {
+    folders,
+    sites,
+    selectedFolder,
+    selected,
+    breadcrumbs,
+    owners,
+    counts,
+    query,
+    activeOwner,
+    visible,
+    setPicked,
+    search,
+    setSearch,
+    visibility,
+    setVisibility,
+    setOwnerFilter,
+  } = useSiteFilters(catalog);
+  const autoPreview = visible.length <= 3;
   function open(next: CatalogTask) {
     setFeedback("");
     setError("");
@@ -114,18 +92,16 @@ export function Sites({
     catalogRevision.current++;
     setCatalog((data) => data && change(data));
   }
-  function saveSite(site: Site, atTop = false) {
+  function saveSite(site: Site) {
     changeCatalog((data) => ({
       ...data,
-      sites: atTop
-        ? [site, ...data.sites.filter((row) => row.id !== site.id)]
-        : data.sites.map((row) => (row.id === site.id ? site : row)),
+      sites: [site, ...data.sites.filter((row) => row.id !== site.id)],
     }));
   }
   function saveFolder(folder: SiteFolder) {
     changeCatalog((data) => ({
       ...data,
-      folders: [...data.folders.filter((row) => row.id !== folder.id), folder],
+      folders: [folder, ...data.folders.filter((row) => row.id !== folder.id)],
     }));
   }
   async function mutate(action: () => Promise<void>, notice: string) {
@@ -200,8 +176,8 @@ export function Sites({
         setError("Выберите непустой ZIP-архив готового сайта.");
         return;
       }
-      if (file.size > 8 * 1024 * 1024) {
-        setError("Архив должен быть не больше 8 МиБ.");
+      if (file.size > maxArchiveMiB * 1024 * 1024) {
+        setError(`Архив должен быть не больше ${maxArchiveMiB} МиБ.`);
         return;
       }
       const existing = task.site;
@@ -219,7 +195,6 @@ export function Sites({
                 body: data,
               },
             ),
-            true,
           );
           if (!existing)
             setPicked(destination ?? (selected === allSites ? allSites : null));
@@ -250,6 +225,29 @@ export function Sites({
       void move({ type: "folder", id: task.folder.id }, destination);
     } else if (task.kind === "move-site") {
       void move({ type: "site", id: task.site.id }, destination);
+    } else if (task.kind === "share") {
+      void mutate(
+        async () => {
+          saveSite(
+            await request(sitePath + "/" + task.site.id, siteSchema, {
+              method: "PATCH",
+              body: { public: !task.site.publicUrl },
+            }),
+          );
+        },
+        task.site.publicUrl
+          ? "Публичная ссылка отключена."
+          : "Публичная ссылка включена. Скопируйте её на карточке.",
+      );
+    } else if (task.kind === "duration") {
+      void mutate(async () => {
+        saveSite(
+          await request(`${sitePath}/${task.site.id}`, siteSchema, {
+            method: "PATCH",
+            body: { durationDays: Number(data.get("durationDays")) },
+          }),
+        );
+      }, "Срок публикации изменён.");
     } else if (task.kind === "owner") {
       const ownerId = String(data.get("owner") ?? "") || null;
       if (ownerId === (task.site.owner?.id ?? null)) {
@@ -316,6 +314,47 @@ export function Sites({
   return (
     <div className="site-catalog" aria-busy={busy}>
       <SiteFolderTree
+        actions={
+          manageable && (
+            <div className="folder-actions">
+              <button
+                disabled={busy}
+                onClick={() => open({ kind: "new-folder" })}
+              >
+                <Icon name="add" />
+                {selectedFolder ? "Новая подпапка" : "Новая папка"}
+              </button>
+              {selectedFolder && (
+                <ActionMenu
+                  label={"Действия с папкой «" + selectedFolder.name + "»"}
+                >
+                  <button
+                    onClick={() =>
+                      open({ kind: "rename-folder", folder: selectedFolder })
+                    }
+                  >
+                    Переименовать
+                  </button>
+                  <button
+                    onClick={() =>
+                      open({ kind: "move-folder", folder: selectedFolder })
+                    }
+                  >
+                    Переместить папку
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={() =>
+                      open({ kind: "remove-folder", folder: selectedFolder })
+                    }
+                  >
+                    Удалить папку
+                  </button>
+                </ActionMenu>
+              )}
+            </div>
+          )
+        }
         folders={folders}
         selected={selected}
         onSelect={setPicked}
@@ -356,41 +395,6 @@ export function Sites({
           {manageable && (
             <div className="site-actions">
               <button
-                disabled={busy}
-                onClick={() => open({ kind: "new-folder" })}
-              >
-                <FolderIcon />
-                {selectedFolder ? "Новая подпапка" : "Новая папка"}
-              </button>
-              {selectedFolder && (
-                <ActionMenu
-                  label={"Действия с папкой «" + selectedFolder.name + "»"}
-                >
-                  <button
-                    onClick={() =>
-                      open({ kind: "rename-folder", folder: selectedFolder })
-                    }
-                  >
-                    Переименовать
-                  </button>
-                  <button
-                    onClick={() =>
-                      open({ kind: "move-folder", folder: selectedFolder })
-                    }
-                  >
-                    Переместить папку
-                  </button>
-                  <button
-                    className="danger"
-                    onClick={() =>
-                      open({ kind: "remove-folder", folder: selectedFolder })
-                    }
-                  >
-                    Удалить папку
-                  </button>
-                </ActionMenu>
-              )}
-              <button
                 className="primary"
                 disabled={busy}
                 onClick={() => open({ kind: "publish" })}
@@ -403,8 +407,9 @@ export function Sites({
         {sites.length > 0 && (
           <div className="site-filters">
             <label>
-              Поиск по названию
+              Поиск
               <input
+                placeholder="Сайт, автор или владелец"
                 type="search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
@@ -427,6 +432,17 @@ export function Sites({
                   ))}
               </select>
             </label>
+            <label>
+              Доступ
+              <select
+                value={visibility}
+                onChange={(event) => setVisibility(event.target.value)}
+              >
+                <option value="">Любой доступ</option>
+                <option value="private">Приватные</option>
+                <option value="public">Публичные</option>
+              </select>
+            </label>
           </div>
         )}
         {feedback && (
@@ -444,107 +460,45 @@ export function Sites({
                   .map((part) => part.name)
                   .join(" / ");
               return (
-                <li className="site-row" key={site.id}>
-                  <div
-                    className="site-identity"
-                    draggable={manageable && !busy}
-                    onDragStart={(event) => {
-                      if (!manageable || busy) return;
-                      const drag: SiteDrag = { type: "site", id: site.id };
-                      setDragged(drag);
-                      startSiteDrag(event, drag);
-                    }}
-                    onDragEnd={() => setDragged(undefined)}
-                  >
-                    {site.url ? (
-                      <a
-                        className="site-name"
-                        href={site.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        draggable={false}
-                      >
-                        {site.name}
-                      </a>
-                    ) : (
-                      <strong>{site.name}</strong>
-                    )}
-                    <span className="muted small">
-                      Версия {site.version}
-                      {location ? " · " + location : ""}
-                    </span>
-                  </div>
-                  <div className="site-owner">
-                    <span className="muted small">Владелец</span>
-                    {site.owner?.name ?? "Не назначен"}
-                  </div>
-                  <div className="site-deadline">
-                    <span className="muted small">Доступ до</span>
-                    <time dateTime={site.expiresAt}>
-                      {date(site.expiresAt)}
-                    </time>
-                  </div>
-                  <div className="site-actions">
-                    <button onClick={() => discuss(site)}>Обсуждения</button>
-                    <ActionMenu label={"Действия с сайтом «" + site.name + "»"}>
-                      {site.url && (
-                        <button
-                          onClick={() => {
-                            if (site.url)
-                              void navigator.clipboard
-                                .writeText(site.url)
-                                .then(() => setFeedback("Ссылка скопирована."))
-                                .catch((failure) => setError(message(failure)));
-                          }}
-                        >
-                          Копировать ссылку
-                        </button>
-                      )}
-                      {manageable && (
-                        <>
-                          <button
-                            disabled={busy}
-                            onClick={() => open({ kind: "publish", site })}
-                          >
-                            Обновить версию
-                          </button>
-                          <button
-                            disabled={busy}
-                            onClick={() => open({ kind: "move-site", site })}
-                          >
-                            Переместить сайт
-                          </button>
-                          <button
-                            disabled={busy}
-                            onClick={() => open({ kind: "owner", site })}
-                          >
-                            Назначить владельца
-                          </button>
-                          <button
-                            className="danger"
-                            disabled={busy}
-                            onClick={() => open({ kind: "unpublish", site })}
-                          >
-                            Снять с публикации
-                          </button>
-                        </>
-                      )}
-                    </ActionMenu>
-                  </div>
-                </li>
+                <SiteCard
+                  key={site.id}
+                  site={site}
+                  active={autoPreview || preview === site.id}
+                  onPreview={() => setPreview(site.id)}
+                  location={location}
+                  manageable={manageable}
+                  busy={busy}
+                  discuss={discuss}
+                  open={open}
+                  setDragged={setDragged}
+                  setFeedback={setFeedback}
+                  setError={setError}
+                />
               );
             })}
           </ul>
         ) : (
           <Empty
             title={
-              query || activeOwner
+              query || activeOwner || visibility
                 ? "Сайты не найдены"
                 : selected === allSites
                   ? "Нет опубликованных сайтов"
                   : "В этой папке нет сайтов"
             }
-          />
+          >
+            {(query || activeOwner || visibility) && (
+              <button
+                onClick={() => {
+                  setSearch("");
+                  setOwnerFilter("");
+                  setVisibility("");
+                }}
+              >
+                Сбросить фильтры
+              </button>
+            )}
+          </Empty>
         )}
       </section>
       {task && (
@@ -564,66 +518,6 @@ export function Sites({
             }
           }}
         />
-      )}
-    </div>
-  );
-}
-
-function ActionMenu({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [opened, setOpened] = useState(false);
-  useEffect(() => {
-    if (!opened) return;
-    const dismiss = (event: PointerEvent) => {
-      if (event.target instanceof Node && !ref.current?.contains(event.target))
-        setOpened(false);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [opened]);
-  function close() {
-    setOpened(false);
-    trigger.current?.focus();
-  }
-  return (
-    <div
-      ref={ref}
-      className="site-menu"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && opened) close();
-      }}
-    >
-      <button
-        type="button"
-        ref={trigger}
-        className="site-menu-trigger"
-        aria-label={label}
-        aria-expanded={opened}
-        onClick={() => setOpened((value) => !value)}
-      >
-        Действия
-        <span aria-hidden="true">▾</span>
-      </button>
-      {opened && (
-        <div
-          className="site-menu-options"
-          onClick={(event) => {
-            if (
-              event.target instanceof Element &&
-              event.target.closest("button:enabled")
-            )
-              close();
-          }}
-        >
-          {children}
-        </div>
       )}
     </div>
   );

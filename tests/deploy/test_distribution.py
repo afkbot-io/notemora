@@ -1,6 +1,7 @@
 """Публичная поставка собирается без приватного registry и production-доступов."""
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,30 @@ import yaml
 
 
 class DistributionTests(unittest.TestCase):
+    def test_ci_images_have_portable_defaults(self):
+        """Штатная сборка не требует корпоративного реестра и агента Kubernetes."""
+        config = yaml.safe_load(Path(".gitlab-ci.yml").read_text())
+        for job in ("verify:api", "verify:ui", "verify:deploy", "verify:sdk"):
+            settings = config[job]
+            for item in [settings["image"], *settings.get("services", [])]:
+                image = item if isinstance(item, str) else item["name"]
+                image = config["variables"].get(image.removeprefix("$"), image)
+                self.assertIn(image.split("/")[0], {"docker.io", "mcr.microsoft.com"})
+        self.assertFalse(
+            Path(".gitlab/agents").exists() and list(Path(".gitlab/agents").rglob("config.yaml"))
+        )
+
+    def test_container_includes_build_scripts(self):
+        """Сценарии сборки должны попадать в первую стадию Docker вместе с исходниками."""
+        build = json.loads(Path("package.json").read_text())["scripts"]["build"]
+        stage = Path("Dockerfile").read_text().split("RUN npm run build")[0]
+        includes = Path(".dockerignore").read_text().splitlines()
+        for script in re.findall(r"node (scripts/[\w.-]+\.mjs)", build):
+            with self.subTest(script=script):
+                self.assertIn("!" + script, includes)
+                self.assertIn("COPY " + script + " ", stage)
+                self.assertTrue(Path(script).is_file())
+
     def test_sdk_is_a_self_contained_unpublished_workspace(self):
         manifest = json.loads(Path("packages/sdk/package.json").read_text())
         self.assertEqual(manifest["name"], "@notemora/sdk")
