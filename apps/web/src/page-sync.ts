@@ -10,17 +10,63 @@ function scrollFrame(frame: Window, position: Position) {
   );
 }
 
-/** Одноразовая синхронизация без подписки на события прокрутки сайта. */
+function watch(frame: HTMLIFrameElement | null, enabled: boolean) {
+  frame?.contentWindow?.postMessage(
+    { type: "notemora:watch-input", enabled, id: crypto.randomUUID() },
+    "*",
+  );
+}
+
+/** Наблюдаем только за панелью, которая может стать новым источником. */
+function useDirection(
+  primary: RefObject<HTMLIFrameElement | null>,
+  secondary: RefObject<HTMLIFrameElement | null>,
+  version?: number,
+) {
+  const [fromLeft, setFromLeft] = useState(false);
+  useEffect(() => {
+    setFromLeft(false);
+    if (!version) return;
+    const receive = (event: MessageEvent) => {
+      if (
+        event.origin !== "null" ||
+        event.data?.type !== "notemora:interaction"
+      )
+        return;
+      if (event.source === secondary.current?.contentWindow) {
+        setFromLeft(true);
+        watch(primary.current, true);
+      } else if (event.source === primary.current?.contentWindow) {
+        setFromLeft(false);
+        watch(secondary.current, true);
+      }
+    };
+    window.addEventListener("message", receive);
+    watch(secondary.current, true);
+
+    return () => {
+      window.removeEventListener("message", receive);
+      watch(primary.current, false);
+    };
+  }, [primary, secondary, version]);
+  return fromLeft;
+}
+
+/** Переносит положение из последней активной панели в противоположную. */
 export function usePageSync(
   primary: RefObject<HTMLIFrameElement | null>,
   comparison: Comparison | undefined,
   navigate: (next: Comparison) => void,
+  openPrimary: (target: string, signal: AbortSignal) => Promise<void>,
 ) {
   const secondary = useRef<HTMLIFrameElement>(null);
+  const fromLeft = useDirection(primary, secondary, comparison?.version);
   const route = useRef("");
-  const pending = useRef<{ comparison: Comparison; position: Position } | null>(
-    null,
-  );
+  const pending = useRef<{
+    comparison: Comparison;
+    position: Position;
+    toPrimary: boolean;
+  } | null>(null);
   const active = useRef<AbortController | null>(null);
   const [error, setError] = useState(false);
   const [reading, setReading] = useState(false);
@@ -33,10 +79,12 @@ export function usePageSync(
     };
   }, [comparison]);
 
-  function synchronize(target: string) {
-    const source = primary.current?.contentWindow;
-    const dest = secondary.current?.contentWindow;
-    if (!source || !dest || !comparison) {
+  function synchronize(mainRoute: string) {
+    const source = (fromLeft ? secondary : primary).current?.contentWindow;
+    const destination = fromLeft ? primary : secondary;
+    const dest = destination.current?.contentWindow;
+    const target = fromLeft ? route.current : mainRoute;
+    if (!source || !dest || !comparison || !target || !route.current) {
       setError(true);
       return;
     }
@@ -68,13 +116,38 @@ export function usePageSync(
         if (!Number.isFinite(left) || !Number.isFinite(top)) return;
         controller.abort();
         setReading(false);
-        if (dest !== secondary.current?.contentWindow) return;
-        if (route.current === target) {
+        if (dest !== destination.current?.contentWindow) return;
+        if (route.current === mainRoute) {
           scrollFrame(dest, { left, top });
           return;
         }
+        if (fromLeft) {
+          const request = new AbortController();
+          active.current = request;
+          setReading(true);
+          void openPrimary(target, request.signal)
+            .then(() => {
+              if (!request.signal.aborted)
+                pending.current = {
+                  comparison,
+                  position: { left, top },
+                  toPrimary: true,
+                };
+            })
+            .catch(() => {
+              if (!request.signal.aborted) setError(true);
+            })
+            .finally(() => {
+              if (!request.signal.aborted) setReading(false);
+            });
+          return;
+        }
         const next = { version: comparison.version, target };
-        pending.current = { comparison: next, position: { left, top } };
+        pending.current = {
+          comparison: next,
+          position: { left, top },
+          toPrimary: false,
+        };
         navigate(next);
       },
       { signal: controller.signal },
@@ -82,10 +155,13 @@ export function usePageSync(
     source.postMessage({ type: "notemora:read-position", id }, "*");
   }
   function loaded(frame: HTMLIFrameElement) {
+    const toPrimary = frame === primary.current;
+    if (comparison && fromLeft === toPrimary) watch(frame, true);
     const job = pending.current;
+    if (!job || job.toPrimary !== toPrimary) return;
     pending.current = null;
-    if (job && job.comparison === comparison && frame.contentWindow)
+    if (job.comparison === comparison && frame.contentWindow)
       scrollFrame(frame.contentWindow, job.position);
   }
-  return { secondary, route, synchronize, loaded, error, reading };
+  return { fromLeft, secondary, route, synchronize, loaded, error, reading };
 }

@@ -986,3 +986,51 @@ test("различия повторяют замер при поздней за�
   });
   await expect(secondary).toHaveAttribute("data-calls", "2");
 });
+test("направление синхронизации задаёт последняя прокрутка или нажатие", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.addInitScript(() =>
+    document.addEventListener("DOMContentLoaded", () => {
+      if (window !== top) document.body.style.height = "3200px";
+    }),
+  );
+  const opens = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/site-access/sandbox") && r.method() === "POST")
+      opens.push(r.postDataJSON());
+  });
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  const left = page.frameLocator('iframe[title="Версия 1"]').locator("body");
+  const right = page.frameLocator('iframe[title="Версия 2"]').locator("body");
+  await expect(left.locator("h1")).toHaveText("Сборка 1");
+  const sync = page.getByRole("button", { name: "Синхронизировать страницы" });
+  await left.locator("h1").hover();
+  await page.mouse.wheel(0, 510);
+  await expect.poll(() => left.evaluate(() => scrollY)).toBeGreaterThan(300);
+  await sync.click();
+  await expect
+    .poll(() => right.evaluate(() => scrollY), { timeout: 2500 })
+    .toBeGreaterThan(300);
+  await expect(sync).toContainText("v1 → v2");
+  expect(opens.length).toBe(2);
+  await right.click({ position: { x: 50, y: 650 } });
+  await expect(sync).toContainText("v2 → v1");
+  await left.getByText("Итоги").click();
+  await expect(left.locator("article")).toBeHidden();
+  await left.evaluate(() => scrollTo(0, 645));
+  await sync.click();
+  await expect(right.locator("article")).toBeHidden();
+  await expect.poll(() => right.evaluate(() => scrollY)).toBe(645);
+  await expect(page).toHaveURL(origin + pagePath.replace("#intro", "#summary"));
+  expect(opens).toHaveLength(3);
+  expect(opens[2]).toMatchObject({
+    version: 2,
+    target: "/guide?mode=demo#summary",
+  });
+  await sync.click();
+  await expect(sync).toBeEnabled();
+  expect(opens).toHaveLength(3);
+});

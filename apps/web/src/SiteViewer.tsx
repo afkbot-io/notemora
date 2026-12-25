@@ -87,14 +87,27 @@ export function SiteViewer({
   const openPrevious = useRef(initial.current.previous);
   const [diff, setDiff] = useState(false);
   const [compare, setCompare] = useState<{ version: number; target: string }>();
+  const [primaryRevision, setPrimaryRevision] = useState(0);
   const {
+    fromLeft,
     secondary,
     route,
     synchronize,
     loaded,
     error: syncError,
     reading,
-  } = usePageSync(iframe, compare, setCompare);
+  } = usePageSync(iframe, compare, setCompare, async (target, signal) => {
+    if (access.kind !== "open" || !access.view.version)
+      throw new Error("Версия недоступна");
+    const view = await openComparison(
+      siteId,
+      { version: access.view.version, target },
+      signal,
+    );
+    if (signal.aborted) return;
+    setPrimaryRevision((value) => value + 1);
+    setAccess({ kind: "open", view });
+  });
   const [showOther, setShowOther] = useState(false);
   const [switching, setSwitching] = useState(false);
 
@@ -238,6 +251,11 @@ export function SiteViewer({
     );
 
   const previous = previousVersion(access.view);
+  const direction = syncDirection(
+    fromLeft,
+    compare?.version,
+    access.view.version,
+  );
   const mobileDiff = compact && diff;
   return (
     <main
@@ -346,17 +364,17 @@ export function SiteViewer({
               </button>
               <button
                 className="repeat-route"
-                title="Перенести страницу и прокрутку из основной версии в левую панель"
+                title={"Перенести страницу и прокрутку · " + direction}
                 disabled={reading}
                 onClick={() =>
                   synchronize(comparisonTarget(currentTarget.current))
                 }
               >
-                Синхронизировать страницы
+                Синхронизировать страницы <span>{direction}</span>
               </button>
               {syncError && !diff && (
                 <span role="alert">
-                  Не удалось получить позицию страницы. Повторите попытку.
+                  Не удалось синхронизировать страницы. Повторите попытку.
                 </span>
               )}
               {access.view.projectId && (
@@ -425,9 +443,12 @@ export function SiteViewer({
         </div>
       )}
       <iframe
-        onLoad={sendTheme}
+        onLoad={(event) => {
+          sendTheme(event);
+          loaded(event.currentTarget);
+        }}
         ref={iframe}
-        key={access.view.url}
+        key={primaryRevision + ":" + access.view.url}
         src={access.view.url}
         className="primary-view"
         title={compare ? "Версия " + access.view.version : access.view.name}
@@ -443,6 +464,30 @@ function comparisonTarget(path: string) {
   if (url.searchParams.has("__notemora_thread"))
     url.searchParams.delete("__notemora_thread");
   return url.pathname + url.search + url.hash;
+}
+
+function syncDirection(fromLeft: boolean, left?: number, right?: number) {
+  if (!left || !right) return "";
+  const direction = fromLeft ? [left, right] : [right, left];
+  return "v" + direction.join(" → v");
+}
+
+async function openComparison(
+  siteId: string,
+  comparison: { version: number; target: string },
+  signal: AbortSignal,
+) {
+  const result = await request("/site-access/sandbox", openSchema, {
+    method: "POST",
+    body: { siteId, ...comparison },
+    signal,
+  });
+  if (
+    new URL(result.url).origin !== location.origin ||
+    result.version !== comparison.version
+  )
+    throw new Error("Сборка не совпадает с выбранной версией.");
+  return result;
 }
 
 function ComparisonPane({
@@ -463,18 +508,9 @@ function ComparisonPane({
     const controller = new AbortController();
     setError("");
     setView(undefined);
-    void request("/site-access/sandbox", openSchema, {
-      method: "POST",
-      body: { siteId, ...comparison },
-      signal: controller.signal,
-    })
+    void openComparison(siteId, comparison, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (
-          new URL(result.url).origin !== location.origin ||
-          result.version !== comparison.version
-        )
-          throw new Error("Сборка не совпадает с выбранной версией.");
         setView(result);
       })
       .catch((reason) => {

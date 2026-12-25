@@ -1624,6 +1624,11 @@ dialog form {
   width: auto;
   max-width: 100%;
 }
+.repeat-route span {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .compare-controls strong {
   margin-left: auto;
 }
