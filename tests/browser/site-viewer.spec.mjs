@@ -676,9 +676,13 @@ test("сравнение двух сборок на одном маршруте 
     await page.screenshot({
       path: process.env.NOTEMORA_SCREENSHOTS + "/highlight.png",
     });
-  await page.getByRole("button", { name: "Наложение" }).click();
-  await page.getByRole("slider").press("ArrowRight");
-  await expect(page.getByRole("slider")).toHaveValue("51");
+  await expect(page.locator(".diff-stack canvas:visible")).toHaveCount(2);
+  await expect(canvas).toHaveAttribute("data-version", "2");
+  const pair = await page
+    .locator(".diff-stack canvas")
+    .evaluateAll((nodes) => nodes.map((el) => el.getBoundingClientRect()));
+  expect(pair[0].right).toBeLessThanOrEqual(pair[1].left);
+  expect(pair[0].top).toBe(pair[1].top);
   await page.getByText(/^Файлы/).click();
   await expect(page.getByText("index.html", { exact: true })).toBeVisible();
   await page.getByText(/^Файлы/).click();
@@ -697,9 +701,9 @@ test("сравнение двух сборок на одном маршруте 
       });
   }
   await page.getByRole("button", { name: "Обновить снимки" }).click();
-  await expect(page.getByRole("slider")).toBeVisible({ timeout: 14000 });
+  await expect(canvas).toBeVisible({ timeout: 14000 });
   await page.setViewportSize({ width: 1280, height: 850 });
-  await page.getByRole("button", { name: "Рядом" }).click();
+  await page.getByRole("button", { name: "Различия", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 850 });
   await page.getByRole("button", { name: "Показать версию 1" }).click();
   await expect(page.locator('iframe[title="Версия 1"]')).toBeVisible();
@@ -757,6 +761,23 @@ test("сравнение двух страниц разной высоты, пр
       timeout: 14000,
     },
   );
+  // Если новая страница короче, удалённая область заштрихована только на ней.
+  await body(2).evaluate(
+    (el) => (el.querySelector("#tail").style.height = "2500px"),
+  );
+  await page.getByRole("button", { name: "Обновить снимки" }).click();
+  await expect(
+    page.getByRole("button", { name: "Следующее изменение" }),
+  ).toBeVisible();
+  const colors = await page.locator(".diff-stack canvas").evaluateAll((nodes) =>
+    nodes.map((el) => {
+      const row = el
+        .getContext("2d")
+        .getImageData(40, el.height - 60, 32, 1).data;
+      return new Set(row.filter((_, index) => index % 4 === 1)).size;
+    }),
+  );
+  expect(colors).toEqual([1, 2]);
   await body(2).evaluate(
     (el) => (el.querySelector("#tail").style.height = "35000px"),
   );
@@ -825,7 +846,7 @@ test.describe("сенсорный просмотр", () => {
       await page.setViewportSize({ width, height });
       await expect
         .poll(() => snapshot.evaluate((el) => el.width))
-        .toBe(Math.max(width, 508));
+        .toBe(Math.max(width > 760 ? Math.floor(width / 2) : width, 508));
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBe(width);
@@ -838,8 +859,11 @@ test.describe("сенсорный просмотр", () => {
         });
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "Наложение" }).tap();
-    await expect(page.getByRole("slider")).toBeVisible();
+    await page.getByRole("button", { name: "v1 · Прежняя" }).tap();
+    await expect(page.getByLabel("Снимок v1", { exact: true })).toBeVisible();
+    await expect(snapshot).toBeHidden();
+    await page.getByRole("button", { name: "v2 · Новая" }).tap();
+    await expect(snapshot).toBeVisible();
     await page.getByRole("button", { name: /Файлы/ }).tap();
     await expect(page.getByText("index.html", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Закрыть сравнение" }).click();
@@ -1033,4 +1057,63 @@ test("направление синхронизации задаёт после�
   await sync.click();
   await expect(sync).toBeEnabled();
   expect(opens).toHaveLength(3);
+});
+test("смена пары сохраняет подсветку на более новой версии и общую прокрутку", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.route(origin + "/api/site-access/sandbox", async (route) => {
+    const { target, version = 2 } = route.request().postDataJSON();
+    const view = new URL(target, origin);
+    view.searchParams.set("fixtureVersion", version);
+    await route.fulfill({
+      json: {
+        name: "Сайт",
+        url: view.href,
+        version,
+        projectId: "demo",
+        latestVersion: 3,
+        versions: [3, 2, 1].map((version) => ({
+          version,
+          publishedAt: "2026-12-11T13:00:00Z",
+        })),
+      },
+    });
+  });
+  const pairs = [];
+  await page.route(
+    origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+    (r) => {
+      pairs.push(new URL(r.request().url()).search);
+      return r.fulfill({
+        json: { added: [], removed: [], changed: ["index.html"], unchanged: 0 },
+      });
+    },
+  );
+  await page.addInitScript(() =>
+    document.addEventListener("DOMContentLoaded", () => {
+      if (window !== top) document.body.style.height = "3000px";
+    }),
+  );
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  const toggle = page.getByRole("button", { name: "Различия", exact: true });
+  await toggle.click();
+  const marked = page.getByLabel("Подсветка изменений");
+  await expect(marked).toBeVisible();
+  await page.locator(".diff-scroll").evaluate((el) => (el.scrollTop = 510));
+  await page.getByLabel("Сравнить с версией").selectOption("3");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(marked).toBeVisible();
+  await expect(marked).toHaveAttribute("data-version", "3");
+  await expect(page.locator(".diff-stack canvas:visible")).toHaveCount(2);
+  await expect
+    .poll(() => page.locator(".diff-scroll").evaluate((el) => el.scrollTop))
+    .toBe(510);
+  expect(pairs.at(-1)).toBe("?before=2&after=3");
+  await expect(page.getByRole("button", { name: "Наложение" })).toHaveCount(0);
+  await expect(page.getByRole("slider")).toHaveCount(0);
+  await toggle.click();
+  await expect(page.locator(".comparing iframe:visible")).toHaveCount(2);
 });

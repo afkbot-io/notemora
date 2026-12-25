@@ -85,6 +85,8 @@ export function SiteViewer({
   const compareButton = useRef<HTMLButtonElement>(null);
   const compact = useCompactViewer();
   const openPrevious = useRef(initial.current.previous);
+  const [tools, setTools] = useState<HTMLDivElement | null>(null);
+  const diffPosition = useRef(0);
   const [diff, setDiff] = useState(false);
   const [compare, setCompare] = useState<{ version: number; target: string }>();
   const [primaryRevision, setPrimaryRevision] = useState(0);
@@ -300,6 +302,7 @@ export function SiteViewer({
                   )?.version;
                 if (!other) return;
                 setShowOther(false);
+                diffPosition.current = 0;
                 setDiff(compact);
                 setCompare({
                   version: other,
@@ -314,38 +317,34 @@ export function SiteViewer({
       )}
       {compare && (
         <header className="compare-controls">
-          {mobileDiff ? (
-            <strong>
-              Различия · v{compare.version} → v{access.view.version}
-            </strong>
-          ) : (
+          {mobileDiff && <strong>Различия</strong>}
+          <select
+            autoFocus={!mobileDiff}
+            aria-label="Сравнить с версией"
+            value={compare.version}
+            onChange={(event) => {
+              setCompare({
+                version: Number(event.target.value),
+                target: comparisonTarget(currentTarget.current),
+              });
+              setShowOther(true);
+            }}
+          >
+            {access.view.versions
+              .filter((row) => row.version !== access.view.version)
+              .map((row) => (
+                <option key={row.version} value={row.version}>
+                  {diff
+                    ? "v" + row.version
+                    : "Версия " +
+                      row.version +
+                      " · " +
+                      new Date(row.publishedAt).toLocaleDateString("ru-RU")}
+                </option>
+              ))}
+          </select>
+          {!mobileDiff && (
             <>
-              <select
-                autoFocus
-                aria-label="Сравнить с версией"
-                value={compare.version}
-                onChange={(event) => {
-                  setDiff(false);
-                  setCompare({
-                    version: Number(event.target.value),
-                    target: comparisonTarget(currentTarget.current),
-                  });
-                  setShowOther(true);
-                }}
-              >
-                {access.view.versions
-                  .filter((row) => row.version !== access.view.version)
-                  .map((row) => (
-                    <option key={row.version} value={row.version}>
-                      {diff
-                        ? "v" + row.version
-                        : "Версия " +
-                          row.version +
-                          " · " +
-                          new Date(row.publishedAt).toLocaleDateString("ru-RU")}
-                    </option>
-                  ))}
-              </select>
               <button
                 className="compare-mobile"
                 aria-label={"Показать версию " + compare.version}
@@ -378,15 +377,20 @@ export function SiteViewer({
                 </span>
               )}
               {access.view.projectId && (
-                <div className="view-switch">
-                  <button aria-pressed={!diff} onClick={() => setDiff(false)}>
-                    {compact ? "Версии" : "Рядом"}
-                  </button>
-                  <button aria-pressed={diff} onClick={() => setDiff(true)}>
-                    Различия
-                  </button>
-                </div>
+                <button
+                  className="diff-toggle"
+                  aria-pressed={diff}
+                  title={
+                    diff
+                      ? "Вернуться к интерактивным страницам"
+                      : "Подсветить изменения на новой версии"
+                  }
+                  onClick={() => setDiff(!diff)}
+                >
+                  Различия
+                </button>
               )}
+              {diff && <div className="diff-slot" ref={setTools} />}
               <strong className="compare-label">
                 Основная · версия {access.view.version}
               </strong>
@@ -409,8 +413,11 @@ export function SiteViewer({
         <VersionDiff
           site={siteId}
           project={access.view.projectId}
-          before={compare.version}
-          after={access.view.version}
+          left={compare.version}
+          right={access.view.version}
+          compact={compact}
+          tools={tools}
+          position={diffPosition}
           key={"diff-" + compare.version}
         />
       )}

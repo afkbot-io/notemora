@@ -158,10 +158,25 @@ export function highlight(a: ImageData, b: ImageData) {
   }[] = [];
   let last = -100;
   for (let i = 0; i < result.data.length; i += 4) {
-    const source = i < b.data.length ? b.data : a.data;
+    // Удалённый конец старой страницы остаётся только на исходном снимке.
+    if (i >= b.data.length) {
+      const row = Math.floor(i / (4 * width));
+      if (i === b.data.length)
+        regions.push({
+          left: 0,
+          right: width - 1,
+          top: row,
+          bottom: height - 1,
+        });
+      const stripe = (((i / 4) % width) + row) % 16 < 3;
+      result.data[i] = 255;
+      result.data[i + 1] = stripe ? 196 : 235;
+      result.data[i + 2] = stripe ? 210 : 240;
+      result.data[i + 3] = 255;
+      continue;
+    }
     const changed =
       i >= a.data.length ||
-      i >= b.data.length ||
       Math.max(
         Math.abs(a.data[i]! - b.data[i]!),
         Math.abs(a.data[i + 1]! - b.data[i + 1]!),
@@ -179,10 +194,10 @@ export function highlight(a: ImageData, b: ImageData) {
       last = row;
     }
     for (let k = 0; k < 3; k++) {
-      const channel = source[i + k]!;
+      const channel = b.data[i + k]!;
       result.data[i + k] = changed
         ? channel * 0.84 + (k === 0 ? 40 : k === 1 ? 8 : 18)
-        : channel * 0.88 + 30;
+        : channel;
     }
     result.data[i + 3] = 255;
   }

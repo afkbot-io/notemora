@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { z } from "zod/mini";
 import { message } from "./api";
 import { highlight, snapshots } from "./page-comparison";
@@ -21,11 +22,16 @@ const names = {
 type Versions = {
   site: string;
   project: string;
-  before: number;
-  after: number;
+  left: number;
+  right: number;
+  compact: boolean;
+  tools: HTMLDivElement | null;
+  position: React.RefObject<number>;
 };
 
-function useFiles({ site, project, before, after }: Versions) {
+function useFiles({ site, project, left, right }: Versions) {
+  const before = Math.min(left, right),
+    after = Math.max(left, right);
   const files = useCollection(
     "/v1/projects/" +
       project +
@@ -86,14 +92,16 @@ function paint(
 export function VersionDiff(props: Versions) {
   const files = useFiles(props);
   const [showFiles, setShowFiles] = useState(false);
-  const left = useRef<HTMLCanvasElement>(null),
-    right = useRef<HTMLCanvasElement>(null),
+  const newer = Math.max(props.left, props.right);
+  const older = Math.min(props.left, props.right);
+  const [showOld, setShowOld] = useState(false);
+  const original = useRef<HTMLCanvasElement>(null),
     marked = useRef<HTMLCanvasElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [scrollable, setScrollable] = useState(false);
   useEffect(() => {
     const viewport = scroll.current;
-    const image = marked.current;
+    const image = original.current?.parentElement;
     if (!viewport || !image) return;
     const observer = new ResizeObserver(() =>
       setScrollable(viewport.scrollHeight > viewport.clientHeight + 1),
@@ -103,19 +111,27 @@ export function VersionDiff(props: Versions) {
     return () => observer.disconnect();
   }, []);
   const [revision, setRevision] = useState(0);
-  const [overlay, setOverlay] = useState(false);
-  const [mix, setMix] = useState(50);
+
   const [error, setError] = useState("");
   const [rows, setRows] = useState<number[]>();
   const [index, setIndex] = useState(-1);
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    if (!rows || !viewport) return;
+    viewport.scrollTop = props.position.current;
+    // Событие scroll может прийти уже после смены версии в WebKit.
+    return () => {
+      props.position.current = viewport.scrollTop;
+    };
+  }, [rows, props.position]);
   useEffect(() => {
     const controller = new AbortController();
     snapshots(controller.signal)
       .then(([a, b]) => {
         if (controller.signal.aborted) return;
-        const { result, regions } = highlight(a, b);
-        paint(left.current, a, result.height);
-        paint(right.current, b, result.height);
+        const [before, after] = props.left < props.right ? [a, b] : [b, a];
+        const { result, regions } = highlight(before, after);
+        paint(original.current, before, result.height);
         const ctx = paint(marked.current, result, result.height);
         ctx.strokeStyle = "#e32654";
         ctx.lineWidth = 2;
@@ -144,7 +160,7 @@ export function VersionDiff(props: Versions) {
       })
       .finally(() => controller.abort());
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, props.left, props.right]);
   useEffect(() => {
     let timer: number | undefined;
     function resize() {
@@ -171,138 +187,142 @@ export function VersionDiff(props: Versions) {
           : rows.length - 1
         : (index + direction + rows.length) % rows.length;
     setIndex(next);
+    setShowOld(false);
     el.scrollTop =
-      (rows[next]! * el.clientWidth) / marked.current.width -
+      (rows[next]! * (marked.current.clientWidth || el.clientWidth)) /
+        marked.current.width -
       el.clientHeight * 0.25;
   }
+  const toolbar = (
+    <div className="diff-tools">
+      {rows && (
+        <div className="diff-jump" role="status">
+          {rows.length && !scrollable ? (
+            <>
+              <span className="diff-key" />
+              {rows.length === 1 ? "1 изменение" : "Участков · " + rows.length}
+            </>
+          ) : rows.length === 1 ? (
+            <button
+              className="single-change"
+              aria-label="Следующее изменение"
+              onClick={() => jump(1)}
+            >
+              <span className="diff-key" />К изменению <Icon name="down" />
+            </button>
+          ) : rows.length ? (
+            <>
+              <span className="diff-key" />
+              {index < 0
+                ? "Участков · " + rows.length
+                : index + 1 + " / " + rows.length}
+              <button
+                aria-label="Предыдущее изменение"
+                onClick={() => jump(-1)}
+              >
+                <Icon name="up" />
+              </button>
+              <button aria-label="Следующее изменение" onClick={() => jump(1)}>
+                <Icon name="down" />
+              </button>
+            </>
+          ) : (
+            "Снимки совпадают"
+          )}
+        </div>
+      )}
+      <button
+        aria-label="Обновить снимки"
+        title="Обновить снимки"
+        disabled={!rows && !error}
+        onClick={() => {
+          setIndex(-1);
+          setRows(undefined);
+          setError("");
+          setRevision((v) => v + 1);
+        }}
+      >
+        <Icon name="refresh" />
+      </button>
+      <button
+        className="files-toggle"
+        aria-expanded={showFiles}
+        onClick={() => setShowFiles((v) => !v)}
+      >
+        Файлы
+        {files.data &&
+          " · " +
+            (files.data.changed.length +
+              files.data.removed.length +
+              files.data.added.length)}
+      </button>
+    </div>
+  );
+  const versions = [props.left, props.right];
   return (
     <section className="diff-view" aria-label="Различия версий">
-      <div className="diff-tools">
-        <strong>
-          v{props.before} → v{props.after}
-        </strong>
-        <div className="view-switch">
-          <button aria-pressed={!overlay} onClick={() => setOverlay(false)}>
-            Подсветка
-          </button>
-          <button aria-pressed={overlay} onClick={() => setOverlay(true)}>
-            Наложение
-          </button>
-        </div>
-        {rows &&
-          (overlay ? (
-            <label className="diff-mix">
-              v{props.before}
-              <input
-                aria-label="Доля основной версии"
-                type="range"
-                min="0"
-                max="100"
-                value={mix}
-                onChange={(e) => setMix(Number(e.target.value))}
-              />
-              v{props.after}
-            </label>
-          ) : (
-            <div className="diff-jump" role="status">
-              {rows.length && !scrollable ? (
-                <>
-                  <span className="diff-key" />
-                  {rows.length === 1
-                    ? "1 изменение"
-                    : "Участков · " + rows.length}
-                </>
-              ) : rows.length === 1 ? (
-                <button
-                  className="single-change"
-                  aria-label="Следующее изменение"
-                  onClick={() => jump(1)}
-                >
-                  <span className="diff-key" />К изменению <Icon name="down" />
-                </button>
-              ) : rows.length ? (
-                <>
-                  <span className="diff-key" />
-                  {index < 0
-                    ? "Участков · " + rows.length
-                    : index + 1 + " / " + rows.length}
-                  <button
-                    aria-label="Предыдущее изменение"
-                    onClick={() => jump(-1)}
-                  >
-                    <Icon name="up" />
-                  </button>
-                  <button
-                    aria-label="Следующее изменение"
-                    onClick={() => jump(1)}
-                  >
-                    <Icon name="down" />
-                  </button>
-                </>
-              ) : (
-                "Снимки совпадают"
-              )}
-            </div>
-          ))}
-        <button
-          aria-label="Обновить снимки"
-          title="Обновить снимки"
-          disabled={!rows && !error}
-          onClick={() => {
-            setIndex(-1);
-            setRows(undefined);
-            setError("");
-            setRevision((v) => v + 1);
-          }}
-        >
-          <Icon name="refresh" />
-        </button>
-        <button
-          className="files-toggle"
-          aria-expanded={showFiles}
-          onClick={() => setShowFiles((v) => !v)}
-        >
-          Файлы
-          {files.data &&
-            " · " +
-              (files.data.changed.length +
-                files.data.removed.length +
-                files.data.added.length)}
-        </button>
-      </div>
+      {props.compact
+        ? toolbar
+        : props.tools && createPortal(toolbar, props.tools)}
       <div className="diff-body">
         {showFiles && <Files files={files} />}
-        <div
-          className="diff-scroll"
-          ref={scroll}
-          tabIndex={0}
-          aria-label="Снимки страниц"
-        >
-          {!rows &&
-            (error ? (
-              <Notice>{error}</Notice>
-            ) : (
-              <p className="busy" role="status">
-                Сравниваем страницы…
-              </p>
-            ))}
-          <div className="diff-stack" hidden={!rows}>
-            <canvas
-              ref={left}
-              aria-label={"Версия " + props.before}
-              hidden={!overlay}
-            />
-            <canvas
-              ref={right}
-              aria-label={"Версия " + props.after}
-              hidden={!overlay}
-              style={{ opacity: mix / 100 }}
-            />
-            <canvas
-              ref={marked}
-              aria-label="Подсветка изменений"
-              hidden={overlay}
-            />
+        <div className="diff-pages">
+          <div className="diff-labels">
+            {versions.map((version) => {
+              const latest = version === newer;
+              const label = (
+                <>
+                  v{version} {latest ? "· Новая" : "· Прежняя"}
+                </>
+              );
+              return props.compact ? (
+                <button
+                  key={version}
+                  aria-pressed={latest !== showOld}
+                  onClick={() => setShowOld(!latest)}
+                >
+                  {label}
+                </button>
+              ) : (
+                <span key={version}>{label}</span>
+              );
+            })}
+          </div>
+          <div
+            className="diff-scroll"
+            ref={scroll}
+            tabIndex={0}
+            aria-label="Снимки страниц"
+          >
+            {!rows &&
+              (error ? (
+                <Notice>{error}</Notice>
+              ) : (
+                <p className="busy" role="status">
+                  Сравниваем страницы…
+                </p>
+              ))}
+            <div className="diff-stack" hidden={!rows}>
+              {versions.map((version) =>
+                version === older ? (
+                  <canvas
+                    key={version}
+                    ref={original}
+                    data-version={version}
+                    aria-label={"Снимок v" + version}
+                    hidden={props.compact && !showOld}
+                  />
+                ) : (
+                  <canvas
+                    key={version}
+                    ref={marked}
+                    data-version={version}
+                    aria-label="Подсветка изменений"
+                    hidden={props.compact && showOld}
+                  />
+                ),
+              )}
+            </div>
           </div>
         </div>
       </div>

@@ -2563,48 +2563,62 @@ button[aria-busy="true"]::before {
   background: var(--canvas);
   overflow: hidden;
 }
+@media (min-width: 761px) {
+  .show-diff :is(.primary-view, .compare-pane) {
+    width: calc((100% - 1px) / 2);
+  }
+  .show-diff .compare-label {
+    display: none;
+  }
+}
+.diff-slot {
+  flex: 1;
+  min-width: 360px;
+}
+.diff-toggle[aria-pressed="true"],
+.diff-labels button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selected);
+}
 .diff-tools,
-.diff-jump,
-.diff-mix,
-.view-switch {
+.diff-jump {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-direction: row;
-}
-.diff-tools {
-  padding: 8px 12px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  font-variant-numeric: tabular-nums;
 }
 .diff-tools > button:not(.files-toggle) {
   margin-left: auto;
   width: 40px;
   padding: 0;
 }
-.diff-tools strong {
-  font-variant-numeric: tabular-nums;
+.diff-pages {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
 }
-.view-switch {
-  background: var(--soft);
-  border-radius: 10px;
-  padding: 3px;
-  gap: 2px;
+.diff-labels,
+.diff-stack:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
 }
-.view-switch button {
-  border: 0;
-  background: transparent;
-  min-height: 36px;
-  padding: 6px 12px;
+.diff-labels {
+  border-bottom: 1px solid var(--line);
 }
-.view-switch button[aria-pressed="true"] {
-  color: var(--accent);
+.diff-labels span,
+.diff-labels button {
   background: var(--surface);
-  box-shadow: 0 1px 3px #10192a26;
-}
-.view-switch button:hover {
-  color: var(--accent);
+  color: var(--copy);
+  padding: 7px;
+  font-size: 13px;
+  text-align: center;
+  font-weight: 600;
+  border: 0;
+  border-radius: 0;
 }
 .diff-key {
   width: 10px;
@@ -2616,13 +2630,6 @@ button[aria-busy="true"]::before {
 .compare-controls button[aria-label="Закрыть сравнение"] {
   width: 40px;
   padding: 0;
-}
-.diff-mix input {
-  accent-color: var(--solid);
-  padding: 0;
-  border: 0;
-  width: 150px;
-  cursor: pointer;
 }
 .diff-body {
   display: flex;
@@ -2660,17 +2667,20 @@ button[aria-busy="true"]::before {
 .diff-scroll > p {
   margin: 24px;
 }
-.diff-stack:not([hidden]) {
-  display: grid;
-  background: white;
-}
 .diff-stack canvas {
-  grid-area: 1/1;
+  background: white;
   width: 100%;
   height: auto;
   min-width: 0;
 }
 @media (max-width: 760px) {
+  .diff-slot {
+    display: none;
+  }
+  .show-diff .compare-controls select {
+    flex: 0 1 88px;
+    min-width: 72px;
+  }
   .diff-body {
     flex-direction: column;
   }
@@ -2690,30 +2700,22 @@ button[aria-busy="true"]::before {
     padding-inline: 7px;
     font-size: 13px;
   }
-  .diff-tools strong {
-    display: none;
-  }
-  .diff-mix input {
-    width: 100px;
-  }
-  .show-diff .compare-controls select {
-    min-width: 72px;
-    width: 80px;
-  }
-  .diff-tools > button:not(.files-toggle) {
-    order: -1;
-    margin-left: 0;
-  }
-  .diff-jump,
-  .diff-mix {
-    flex: 1 0 auto;
-    justify-content: center;
-  }
   .diff-tools {
-    justify-content: center;
+    flex-wrap: wrap;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+  }
+  .diff-stack:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
   }
   .diff-view {
     font-size: 13px;
+  }
+  .diff-jump {
+    gap: 4px;
+  }
+  .diff-jump button:not(.single-change) {
+    width: 34px;
   }
 }
 .work-row a.work-diff {
@@ -2769,33 +2771,4 @@ button[aria-busy="true"]::before {
   gap: 8px;
   width: auto;
   padding-inline: 10px;
-}
-@media (max-width: 480px) {
-  .diff-tools {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    justify-items: start;
-    gap: 6px;
-    padding: 6px 10px;
-  }
-  .diff-tools > button:not(.files-toggle) {
-    grid-area: 1/2;
-    justify-self: end;
-  }
-  .diff-tools .view-switch {
-    grid-area: 1/1;
-  }
-  .diff-tools .files-toggle {
-    grid-area: 2/2;
-    justify-self: end;
-  }
-  .diff-jump,
-  .diff-mix {
-    grid-area: 2/1;
-    gap: 6px;
-    max-width: 100%;
-  }
-  .diff-jump {
-    font-variant-numeric: tabular-nums;
-  }
 }
