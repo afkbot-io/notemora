@@ -609,6 +609,18 @@ test("выбор версии открывает нужную сборку и с
   await expect(frame.getByRole("heading", { name: "Сборка 2" })).toBeVisible();
 });
 
+async function livePair(page) {
+  await page.getByLabel("Сравнить с версией").selectOption("1");
+  await expect(page.getByLabel("Снимок новой версии")).toBeVisible();
+  await page.getByRole("button", { name: "Рядом" }).click();
+  await page.getByRole("button", { name: "Подсветка изменений" }).click();
+  await expect(page.locator(".comparing iframe:visible")).toHaveCount(2);
+}
+async function recapture(page) {
+  await page.getByRole("button", { name: "Подсветка изменений" }).click();
+  await page.getByRole("button", { name: "Обновить снимки" }).click();
+  await expect(page.getByLabel("Снимок новой версии")).toBeVisible();
+}
 test("сравнение двух сборок на одном маршруте и возврат", async ({
   page,
   context,
@@ -618,13 +630,6 @@ test("сравнение двух сборок на одном маршруте 
     if (window === top) localStorage.setItem("notemora.theme", "dark");
   });
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
-  for (const n of [1, 2])
-    await expect(
-      page
-        .frameLocator('iframe[title="Версия ' + n + '"]')
-        .getByRole("heading", { name: "Сборка " + n }),
-    ).toBeVisible();
   await page.route(
     origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
     (route) =>
@@ -632,6 +637,13 @@ test("сравнение двух сборок на одном маршруте 
         json: { added: [], removed: [], changed: ["index.html"], unchanged: 1 },
       }),
   );
+  await livePair(page);
+  for (const n of [1, 2])
+    await expect(
+      page
+        .frameLocator('iframe[title="Версия ' + n + '"]')
+        .getByRole("heading", { name: "Сборка " + n }),
+    ).toBeVisible();
   await expect(
     page
       .frameLocator('iframe[title="Версия 1"]')
@@ -660,9 +672,9 @@ test("сравнение двух сборок на одном маршруте 
         window.scrollTo(0, n * 250);
       }, n);
   }
-  await page.getByRole("button", { name: "Различия" }).click();
+  await recapture(page);
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  const canvas = page.getByLabel("Подсветка изменений");
+  const canvas = page.getByLabel("Снимок новой версии");
   await expect(canvas).toBeVisible({ timeout: 14000 });
   expect(await canvas.evaluate((el) => el.height)).toBeGreaterThan(1800);
   await page.getByRole("button", { name: "Следующее изменение" }).click();
@@ -683,6 +695,18 @@ test("сравнение двух сборок на одном маршруте 
     .evaluateAll((nodes) => nodes.map((el) => el.getBoundingClientRect()));
   expect(pair[0].right).toBeLessThanOrEqual(pair[1].left);
   expect(pair[0].top).toBe(pair[1].top);
+  const position = () =>
+    page.locator(".diff-scroll").evaluate((el) => el.scrollTop);
+  const beforeComment = await position();
+  expect(beforeComment).toBeGreaterThan(500);
+  await page.locator('.change-zone[aria-current="true"]').click();
+  const thread = page.frameLocator(".primary-view");
+  await expect(
+    thread.getByRole("textbox", { name: "Комментарий" }),
+  ).toBeVisible();
+  await thread.getByRole("button", { name: "Закрыть комментарии" }).click();
+  await expect(page.locator("iframe.primary-view")).toBeHidden();
+  expect(await position()).toBe(beforeComment);
   await page.getByText(/^Файлы/).click();
   await expect(page.getByText("index.html", { exact: true })).toBeVisible();
   await page.getByText(/^Файлы/).click();
@@ -703,12 +727,15 @@ test("сравнение двух сборок на одном маршруте 
   await page.getByRole("button", { name: "Обновить снимки" }).click();
   await expect(canvas).toBeVisible({ timeout: 14000 });
   await page.setViewportSize({ width: 1280, height: 850 });
-  await page.getByRole("button", { name: "Различия", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Подсветка изменений", exact: true })
+    .click();
   await page.setViewportSize({ width: 390, height: 850 });
-  await page.getByRole("button", { name: "Показать версию 1" }).click();
-  await expect(page.locator('iframe[title="Версия 1"]')).toBeVisible();
-  await expect(page.locator('iframe[title="Версия 2"]')).toBeHidden();
-  await page.getByRole("button", { name: "Закрыть сравнение" }).click();
+  await expect(page.locator(".comparing iframe:visible")).toHaveCount(2);
+  await page.getByRole("button", { name: "Одна версия" }).click();
+  await expect(page.locator('iframe[title="Версия 2"]')).toBeVisible();
+  await expect(page.locator('iframe[title="Версия 1"]')).toBeHidden();
+  await page.getByLabel("Сравнить с версией").selectOption("");
   await expect(page.locator("iframe")).toHaveCount(1);
 });
 
@@ -725,7 +752,7 @@ test("сравнение двух страниц разной высоты, пр
       }),
   );
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  await livePair(page);
   const body = (n) =>
     page.frameLocator('iframe[title="Версия ' + n + '"]').locator("body");
   for (const n of [1, 2]) {
@@ -742,8 +769,8 @@ test("сравнение двух страниц разной высоты, пр
       );
     }, n);
   }
-  await page.getByRole("button", { name: "Различия" }).click();
-  const canvas = page.getByLabel("Подсветка изменений");
+  await recapture(page);
+  const canvas = page.getByLabel("Снимок новой версии");
   await expect(canvas).toBeVisible({ timeout: 14000 });
   expect(
     await canvas.evaluate((el) => el.width * el.height),
@@ -814,7 +841,7 @@ test.describe("сенсорный просмотр", () => {
         }),
     );
     await page.goto(origin + pagePath);
-    const direct = page.getByRole("button", { name: "Различия с v1" });
+    const direct = page.getByLabel("Сравнить с версией");
     await expect(direct).toBeVisible();
     const bar = page.locator(".published-site-version");
     const frame = page.locator("iframe.primary-view");
@@ -830,10 +857,12 @@ test.describe("сенсорный просмотр", () => {
       await page.screenshot({
         path: process.env.NOTEMORA_SCREENSHOTS + "/viewer-320.png",
       });
-    await direct.tap();
-    const snapshot = page.getByLabel("Подсветка изменений");
+    await direct.selectOption("1");
+    const snapshot = page.getByLabel("Снимок новой версии");
     await expect(snapshot).toBeVisible({ timeout: 15000 });
-    await expect(page.getByRole("button", { name: "Рядом" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Одна версия" }),
+    ).toHaveAttribute("aria-pressed", "true");
     await expect(
       page.getByRole("button", { name: "Следующее изменение" }),
     ).toHaveCount(0);
@@ -859,14 +888,14 @@ test.describe("сенсорный просмотр", () => {
         });
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "v1 · Прежняя" }).tap();
+    await page.getByRole("button", { name: "Рядом" }).tap();
     await expect(page.getByLabel("Снимок v1", { exact: true })).toBeVisible();
-    await expect(snapshot).toBeHidden();
-    await page.getByRole("button", { name: "v2 · Новая" }).tap();
+    await expect(snapshot).toBeVisible();
+    await page.getByRole("button", { name: "Одна версия" }).tap();
     await expect(snapshot).toBeVisible();
     await page.getByRole("button", { name: /Файлы/ }).tap();
     await expect(page.getByText("index.html", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Закрыть сравнение" }).click();
+    await direct.selectOption("");
     await expect(direct).toBeFocused();
     await page.goto(
       origin +
@@ -891,6 +920,9 @@ test.describe("сенсорный просмотр", () => {
         path: process.env.NOTEMORA_SCREENSHOTS + "/comment-390.png",
       });
     await newer.getByRole("button", { name: "Закрыть комментарии" }).tap();
+    await expect(page.locator("iframe.primary-view")).toBeHidden();
+    await expect(snapshot).toBeVisible();
+    await page.getByRole("button", { name: "Подсветка изменений" }).tap();
     await expect(newer.getByRole("toolbar")).toBeVisible();
     expect(targets.length).toBeGreaterThanOrEqual(4);
     expect(targets.every((t) => t === "/guide?mode=demo#intro")).toBeTruthy();
@@ -910,7 +942,7 @@ test("подсветка учитывает рисунок canvas, сохран�
       }),
   );
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  await livePair(page);
   const body = (n) =>
     page.frameLocator('iframe[title="Версия ' + n + '"]').locator("body");
   for (const n of [1, 2]) {
@@ -930,8 +962,8 @@ test("подсветка учитывает рисунок canvas, сохран�
       }
     }, n);
   }
-  await page.getByRole("button", { name: "Различия" }).click();
-  await expect(page.getByLabel("Подсветка изменений")).toBeVisible({
+  await recapture(page);
+  await expect(page.getByLabel("Снимок новой версии")).toBeVisible({
     timeout: 15000,
   });
   await page
@@ -967,7 +999,7 @@ test("синхронизация страниц переносит прокру�
       opens++;
   });
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  await livePair(page);
   const secondary = page
     .frameLocator('iframe[title="Версия 1"]')
     .locator("body");
@@ -1003,7 +1035,7 @@ test("различия повторяют замер при поздней за�
       }),
   );
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  await livePair(page);
   const secondary = page
     .frameLocator('iframe[title="Версия 1"]')
     .locator("body");
@@ -1020,8 +1052,8 @@ test("различия повторяют замер при поздней за�
       true,
     );
   });
-  await page.getByRole("button", { name: "Различия" }).click();
-  await expect(page.getByLabel("Подсветка изменений")).toBeVisible({
+  await recapture(page);
+  await expect(page.getByLabel("Снимок новой версии")).toBeVisible({
     timeout: 5000,
   });
   await expect(secondary).toHaveAttribute("data-calls", "2");
@@ -1042,7 +1074,7 @@ test("направление синхронизации задаёт после�
       opens.push(r.postDataJSON());
   });
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  await livePair(page);
   const left = page.frameLocator('iframe[title="Версия 1"]').locator("body");
   const right = page.frameLocator('iframe[title="Версия 2"]').locator("body");
   await expect(left.locator("h1")).toHaveText("Сборка 1");
@@ -1126,10 +1158,13 @@ test("переключение подсветки сохраняет пару и
     }),
   );
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
-  const toggle = page.getByRole("button", { name: "Различия", exact: true });
-  await toggle.click();
-  const marked = page.getByLabel("Подсветка изменений");
+  await page.getByLabel("Сравнить с версией").selectOption("1");
+  await page.getByRole("button", { name: "Рядом" }).click();
+  const toggle = page.getByRole("button", {
+    name: "Подсветка изменений",
+    exact: true,
+  });
+  const marked = page.getByLabel("Снимок новой версии");
   await expect(marked).toBeVisible();
   await page.locator(".diff-scroll").evaluate((el) => (el.scrollTop = 510));
   const right = page.getByLabel("Версия справа");
@@ -1174,7 +1209,27 @@ test("переключение подсветки сохраняет пару и
     .poll(() => page.locator(".diff-scroll").evaluate((el) => el.scrollTop))
     .toBe(690);
   expect(pairs.at(-1)).toBe("?before=2&after=3");
-  await expect(page.getByRole("button", { name: "Наложение" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Одна версия" }).click();
+  await expect
+    .poll(() => page.locator(".diff-scroll").evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(1200);
+  await page.getByRole("button", { name: "Рядом" }).click();
+  await expect
+    .poll(() => page.locator(".diff-scroll").evaluate((el) => el.scrollTop))
+    .toBeCloseTo(690, -1);
+  await page.locator(".change-zone").first().click();
+  const scroll = page.locator(".diff-scroll");
+  const currentTop = await scroll.evaluate((el) => el.scrollTop);
+  const newer = page.frameLocator('iframe[title="Версия 3"]');
+  await expect(newer.getByText(/v2 → v3/)).toBeVisible();
+  await newer.getByRole("button", { name: "Закрыть комментарии" }).click();
+  await expect(page.locator("iframe.primary-view")).toBeHidden();
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBe(currentTop);
+  await expect(marked).toBeVisible();
+  await expect(page.getByRole("button", { name: "Наложение" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
   await expect(page.getByRole("slider")).toHaveCount(0);
   await toggle.click();
   await expect(page.locator(".comparing iframe:visible")).toHaveCount(2);
@@ -1200,18 +1255,18 @@ test("сравнение с первой версии очищает кэш пр
   await expect(page.frameLocator("iframe").locator("h1")).toHaveText(
     "Сборка 1",
   );
-  const open = page.getByRole("button", { name: "Сравнить версии" });
-  const start = await open.boundingBox();
-  await open.click();
-  await expect(page.getByLabel("Сравнить с версией")).toHaveValue("1");
+  const open = page.getByLabel("Сравнить с версией");
+  await expect(open).toBeDisabled();
+  await page.getByLabel("Версия сайта").selectOption("2");
+  await open.selectOption("1");
+  await expect(open).toHaveValue("1");
   await expect(page.getByLabel("Версия справа")).toHaveValue("2");
-  const close = page.getByRole("button", { name: "Закрыть сравнение" });
-  await expect(close).toHaveAttribute("aria-pressed", "true");
-  expect((await close.boundingBox()).x).toBe(start.x);
-  const toggle = page.getByRole("button", { name: "Различия", exact: true });
+  const toggle = page.getByRole("button", {
+    name: "Подсветка изменений",
+    exact: true,
+  });
   const location = await toggle.boundingBox();
-  const marked = page.getByLabel("Подсветка изменений");
-  await toggle.click();
+  const marked = page.getByLabel("Снимок новой версии");
   await expect(marked).toBeVisible();
   expect((await toggle.boundingBox()).x).toBe(location.x);
   await toggle.click();
@@ -1224,7 +1279,7 @@ test("сравнение с первой версии очищает кэш пр
   await toggle.click();
   await expect(marked).toBeVisible();
   await expect.poll(() => reports).toBe(2);
-  await close.click();
+  await open.selectOption("");
   await expect(marked).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(1);
   await expect(open).toBeFocused();
@@ -1244,7 +1299,7 @@ test("красная область открывает комментарий н
       }),
   );
   await page.goto(origin + pagePath);
-  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  await livePair(page);
   const right = page.frameLocator('iframe[title="Версия 2"]');
   const left = page.frameLocator('iframe[title="Версия 1"]');
   await left.locator("h1").evaluate((el) => (el.textContent = "Одинаково"));
@@ -1256,8 +1311,8 @@ test("красная область открывает комментарий н
   await left
     .locator("h1")
     .evaluate((el) => el.setAttribute("data-review-id", "hero"));
-  await page.getByRole("button", { name: "Различия" }).click();
-  await expect(page.getByLabel("Подсветка изменений")).toBeVisible();
+  await recapture(page);
+  await expect(page.getByLabel("Снимок новой версии")).toBeVisible();
   const zone = page.getByRole("button", { name: /Обсудить изменение 1/ });
   await zone.click({ timeout: 2000 });
   const widget = right.locator("[data-review-widget]");
@@ -1282,10 +1337,69 @@ test("красная область открывает комментарий н
   await expect(
     widget.getByText("Проверить размер", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Различия" }).click();
+  await widget.getByRole("button", { name: "Закрыть комментарии" }).click();
+  await expect(page.locator(".diff-stack")).toBeVisible();
   await zone.press("Enter");
   await expect(
     widget.getByText("Проверить размер", { exact: true }),
   ).toBeVisible();
   await expect(widget.getByText(/Текст стал крупнее/)).toBeVisible();
+});
+
+test("пустая левая версия, независимые слои и обсуждение без сброса", async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.route("**/diff?**", (r) =>
+    r.fulfill({
+      json: { added: [], removed: [], changed: ["index.html"], unchanged: 0 },
+    }),
+  );
+  await page.goto(origin + pagePath);
+  const left = page.getByLabel("Сравнить с версией"),
+    mark = page.getByRole("button", {
+      name: "Подсветка изменений",
+      exact: true,
+    }),
+    mix = page.getByRole("button", { name: "Наложение" }),
+    slider = page.getByRole("slider");
+  await expect(left).toHaveValue("", { timeout: 2000 });
+  await expect(page.locator("iframe")).toHaveCount(1);
+  await left.selectOption("1");
+  await expect(page.locator(".change-zone").first()).toHaveText("1");
+  await expect(page.locator(".diff-stack canvas:visible")).toHaveCount(1);
+  await page.getByRole("button", { name: "Рядом" }).click();
+  const first = page.locator(".diff-stack canvas").first();
+  const saved = await first.evaluate((c) => c.toDataURL());
+  await mix.click();
+  for (const amount of [0, 100, 68]) {
+    await slider.fill(String(amount));
+    await expect(page.locator(".new-image")).toHaveCSS(
+      "opacity",
+      String(amount / 100),
+    );
+  }
+  await mark.click();
+  await expect(page.locator(".change-zone")).toHaveCount(0);
+  await expect(page.locator(".diff-stack")).toBeVisible();
+  await mark.click();
+  expect(await first.evaluate((c) => c.toDataURL())).toBe(saved);
+  if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+    await page.screenshot({
+      path: process.env.NOTEMORA_SCREENSHOTS + "/pair.png",
+    });
+  await page.locator(".change-zone").first().click();
+  const right = page.frameLocator(".primary-view");
+  await expect(
+    right.getByRole("textbox", { name: "Комментарий" }),
+  ).toBeVisible();
+  await expect(page.locator(".diff-stack")).toBeVisible();
+  await right.getByRole("button", { name: "Закрыть комментарии" }).click();
+  await expect(slider).toHaveValue("68");
+  await expect(page.locator(".diff-stack")).toBeVisible();
+  await left.selectOption("");
+  await expect(page.locator("iframe")).toHaveCount(1);
+  await expect(page.locator(".primary-view")).toBeVisible();
 });

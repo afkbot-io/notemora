@@ -78,7 +78,23 @@ export function listenForDiscussion(
   origin: string,
   signal: AbortSignal,
   choose: (node: Element | null, summary: string) => void,
+  ui: HTMLElement,
+  dismiss: () => void,
 ) {
+  let id = "";
+  const report = () => {
+    if (!id) return;
+    const rect = ui.querySelector(".panel")?.getBoundingClientRect();
+    parent.postMessage(
+      { type: "notemora:panel", id, rect: rect?.toJSON() },
+      origin,
+    );
+    if (!rect) id = "";
+  };
+  const observer = new MutationObserver(report);
+  observer.observe(ui, { childList: true });
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  window.addEventListener("resize", report, { signal });
   window.addEventListener(
     "message",
     (event) => {
@@ -86,14 +102,23 @@ export function listenForDiscussion(
       if (
         event.origin !== origin ||
         event.source !== parent ||
-        data?.type !== "notemora:discuss" ||
-        typeof data.summary !== "string"
+        typeof data?.id !== "string" ||
+        data.id.length > 64
       )
         return;
+      if (data.type === "notemora:dismiss" && id && data.id === id) {
+        id = "";
+        dismiss();
+        return;
+      }
+      if (data?.type !== "notemora:discuss" || typeof data.summary !== "string")
+        return;
+      id = data.id;
       const block = inspectElements().find((item) => item.key === data.key);
       const node = block ? locate(block.anchor) : null;
       if (node) node.scrollIntoView({ block: "center", behavior: "instant" });
       choose(node, data.summary.slice(0, 300));
+      report();
     },
     { signal },
   );

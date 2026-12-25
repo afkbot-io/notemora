@@ -1,4 +1,8 @@
 const paths = {
+  single: "M5 3h14v18H5z",
+  split: "M2 4h20v16H2zM12 4v16",
+  highlight: "M9 4H3v5m12-5h6v5M3 15v5h6m12-5v5h-6M9 12h6",
+  overlay: "M8 16H3V3h13v5M8 8h13v13H8z",
   refresh: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
   add: "M12 5v14M5 12h14",
   close: "m6 6 12 12M6 18 18 6",

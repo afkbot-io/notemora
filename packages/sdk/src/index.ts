@@ -1227,15 +1227,25 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     return event.composedPath().includes(host);
   }
   if (options.siteSessionPath && parent !== window)
-    listenForDiscussion(origin, signal, (node, summary) => {
-      if (!enabled || busy) return;
-      active = true;
-      const target =
-        node && visibleRect(node) ? node : document.documentElement;
-      chooseTarget(target, undefined, summary);
-      if (session) void load();
-      else void login();
-    });
+    listenForDiscussion(
+      origin,
+      signal,
+      (node, summary) => {
+        if (!enabled || busy) return;
+        active = true;
+        const target =
+          node && visibleRect(node) ? node : document.documentElement;
+        chooseTarget(target, undefined, summary);
+        if (session) void load();
+        else void login();
+      },
+      ui,
+      () => {
+        panel = false;
+        selected = undefined;
+        render();
+      },
+    );
   function chooseTarget(
     node: Element,
     point?: { x: number; y: number },

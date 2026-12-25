@@ -1,3 +1,4 @@
+import type { Layers } from "./VersionPair";
 import { explain } from "./change-summary";
 import { createPortal } from "react-dom";
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
@@ -26,6 +27,7 @@ type Versions = {
   left: number;
   right: number;
   compact: boolean;
+  layers: Layers;
   active: boolean;
   discuss: (key: string | undefined, summary: string) => void;
   viewport: React.RefObject<HTMLDivElement | null>;
@@ -104,9 +106,9 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
   const { active, cache } = props;
   const files = useFiles(props);
   const [showFiles, setShowFiles] = useState(false);
-  const newer = Math.max(props.left, props.right);
-  const older = Math.min(props.left, props.right);
-  const [showOld, setShowOld] = useState(false);
+  const { split, highlight: showMarks, overlay, opacity } = props.layers;
+  const under = useRef<HTMLCanvasElement>(null);
+  const [cut, setCut] = useState(0);
   const original = useRef<HTMLCanvasElement>(null),
     marked = useRef<HTMLCanvasElement>(null);
   const scroll = props.viewport;
@@ -137,16 +139,24 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
     }[]
   >([]);
   const [rows, setRows] = useState<number[]>();
+  const previousLayout = useRef<{ split: boolean; width?: number } | undefined>(
+    undefined,
+  );
   const [index, setIndex] = useState(-1);
   useLayoutEffect(() => {
     const viewport = scroll.current;
     if (!active || !rows || !viewport) return;
-    viewport.scrollTop = props.position.current;
+    const width = marked.current?.clientWidth;
+    const last = previousLayout.current;
+    const scale =
+      last?.width && width && last.split !== split ? width / last.width : 1;
+    viewport.scrollTop = props.position.current * scale;
     // Событие scroll может прийти уже после смены версии в WebKit.
     return () => {
       props.position.current = viewport.scrollTop;
+      previousLayout.current = { split, width };
     };
-  }, [active, rows, props.position, scroll]);
+  }, [active, rows, props.position, scroll, split]);
   useEffect(() => {
     const controller = new AbortController();
     snapshots(controller.signal)
@@ -155,24 +165,8 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
         const [before, after] = props.left < props.right ? [a, b] : [b, a];
         const { result, regions } = highlight(before, after);
         paint(original.current, before, result.height);
-        const ctx = paint(marked.current, result, result.height);
-        ctx.strokeStyle = "#e32654";
-        ctx.lineWidth = 2;
-        ctx.fillStyle = "rgba(226,38,84,.05)";
-        for (const area of regions) {
-          const x = Math.max(1, area.left - 24),
-            y = Math.max(1, area.top - 6);
-          ctx.beginPath();
-          ctx.roundRect(
-            x,
-            y,
-            Math.min(result.width - 1, area.right + 25) - x,
-            Math.min(result.height - 1, area.bottom + 7) - y,
-            5,
-          );
-          ctx.fill();
-          ctx.stroke();
-        }
+        paint(marked.current, result, result.height);
+        setCut((100 * (result.height - after.height)) / result.height);
         setZones(
           regions.map((area) => {
             const x = Math.max(0, area.left - 24),
@@ -223,6 +217,14 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
       window.removeEventListener("resize", resize);
     };
   }, [active, cache]);
+  useLayoutEffect(() => {
+    const canvas = under.current,
+      source = original.current;
+    if (!canvas || !source || !rows) return;
+    canvas.width = source.width;
+    canvas.height = source.height;
+    canvas.getContext("2d")?.drawImage(source, 0, 0);
+  }, [rows, overlay, split]);
   function jump(direction: number) {
     const el = scroll.current;
     if (!el || !rows?.length || !marked.current) return;
@@ -233,7 +235,7 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
           : rows.length - 1
         : (index + direction + rows.length) % rows.length;
     setIndex(next);
-    setShowOld(false);
+
     el.scrollTop =
       (rows[next]! * (marked.current.clientWidth || el.clientWidth)) /
         marked.current.width -
@@ -246,7 +248,7 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
           Сравниваем…
         </span>
       )}
-      {rows && (
+      {rows && showMarks && (
         <div className="diff-jump" role="status">
           {rows.length && !scrollable ? (
             <>
@@ -310,7 +312,7 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
       </button>
     </div>
   );
-  const versions = [props.left, props.right];
+
   return (
     <section
       className="diff-view"
@@ -325,27 +327,6 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
       <div className="diff-body">
         {showFiles && <Files files={files} />}
         <div className="diff-pages">
-          {props.compact && (
-            <div className="diff-labels">
-              {versions.map((version) => {
-                const latest = version === newer;
-                const label = (
-                  <>
-                    v{version} {latest ? "· Новая" : "· Прежняя"}
-                  </>
-                );
-                return (
-                  <button
-                    key={version}
-                    aria-pressed={latest !== showOld}
-                    onClick={() => setShowOld(!latest)}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
           <div
             className="diff-scroll"
             ref={scroll}
@@ -360,34 +341,39 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
                   Сравниваем страницы…
                 </p>
               ))}
-            <div className="diff-stack" hidden={!rows}>
-              {versions.map((version) =>
-                version === older ? (
-                  <canvas
-                    key={version}
-                    ref={original}
-                    data-version={version}
-                    aria-label={"Снимок v" + version}
-                    hidden={props.compact && !showOld}
-                  />
-                ) : (
-                  <canvas
-                    key={version}
-                    ref={marked}
-                    data-version={version}
-                    aria-label="Подсветка изменений"
-                    hidden={props.compact && showOld}
-                  />
-                ),
+            <div
+              className={"diff-stack " + (split ? "two" : "one")}
+              hidden={!rows}
+            >
+              <canvas
+                ref={original}
+                data-version={props.left}
+                aria-label={"Снимок v" + props.left}
+                hidden={!split && !overlay}
+              />
+              {split && overlay && (
+                <canvas className="underlay" ref={under} aria-hidden="true" />
               )}
+              <canvas
+                className="new-image"
+                ref={marked}
+                data-version={props.right}
+                aria-label="Снимок новой версии"
+                style={{
+                  opacity: overlay ? opacity / 100 : 1,
+                  clipPath:
+                    !showMarks && cut ? "inset(0 0 " + cut + "% 0)" : undefined,
+                }}
+              />
               {rows &&
-                (!props.compact || !showOld) &&
+                showMarks &&
                 zones.map((zone, i) => {
-                  const factor = props.compact ? 100 : 50;
+                  const factor = split ? 50 : 100;
                   return (
                     <button
                       type="button"
                       className="change-zone"
+                      aria-current={index === i ? "true" : undefined}
                       key={i}
                       style={{
                         left: 100 - factor + zone.left * factor + "%",
@@ -402,15 +388,19 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
                       onClick={(event) => {
                         const rect =
                           event.currentTarget.getBoundingClientRect();
-                        const target = event.detail
-                          ? zone.pick(
-                              (event.clientX - rect.left) / rect.width,
-                              (event.clientY - rect.top) / rect.height,
-                            )
-                          : zone;
+                        const target =
+                          event.detail && event.target === event.currentTarget
+                            ? zone.pick(
+                                (event.clientX - rect.left) / rect.width,
+                                (event.clientY - rect.top) / rect.height,
+                              )
+                            : zone;
+                        setIndex(i);
                         props.discuss(target.key, target.summary);
                       }}
-                    />
+                    >
+                      <span>{i + 1}</span>
+                    </button>
                   );
                 })}
             </div>
