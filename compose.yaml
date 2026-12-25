@@ -37,7 +37,9 @@ services:
     tmpfs:
       - /tmp:size=64m,mode=1777
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./deploy/chromium-seccomp.json
     image: notemora:local
     environment: *api-environment
     ports:

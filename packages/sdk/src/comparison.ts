@@ -1,3 +1,4 @@
+import { inspectElements } from "./inspection";
 function validBounds(
   value: unknown,
   min: number,
@@ -169,7 +170,11 @@ export function listenForComparison(
         canvas.width = 0;
         if (!controller.signal.aborted)
           parent.postMessage(
-            { ...response, pixels },
+            {
+              ...response,
+              pixels,
+              blocks: inspectElements(scale).map(({ anchor, ...item }) => item),
+            },
             origin,
             pixels ? [pixels.data.buffer] : [],
           );

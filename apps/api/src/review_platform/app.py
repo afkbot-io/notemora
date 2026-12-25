@@ -19,6 +19,7 @@ from starlette.types import Scope
 from . import (
     auth_routes,
     group_routes,
+    inspection_routes,
     keycloak_routes,
     notification_routes,
     project_routes,
@@ -219,6 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(group_routes.router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)
+    app.include_router(inspection_routes.router)
     app.include_router(site_sandbox.router)
     app.include_router(site_folders.router)
 

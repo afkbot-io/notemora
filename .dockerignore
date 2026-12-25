@@ -26,3 +26,4 @@ apps/web/public/sdk
 **/.env*
 **/*.pem
 **/*.key
+!scripts/inspect-site.mjs

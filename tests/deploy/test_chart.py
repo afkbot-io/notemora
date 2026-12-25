@@ -85,7 +85,13 @@ class DeploymentTests(unittest.TestCase):
     def test_runtime_does_not_copy_developer_data_and_includes_license(self):
         dockerfile = Path("Dockerfile").read_text()
         runtime = dockerfile[dockerfile.rindex("FROM ") :]
-        for value in ["COPY . ", "apps/demo", ".env", "tests/", "node_modules", "uv sync"]:
+        # Рендерер получает только две зависимости из стадии npm ci.
+        allowed = {
+            f"COPY --from=frontend /build/node_modules/{name} ./node_modules/{name}"
+            for name in ("playwright-core", "pngjs")
+        }
+        self.assertEqual({line for line in runtime.splitlines() if "node_modules" in line}, allowed)
+        for value in ["COPY . ", "apps/demo", ".env", "tests/", "uv sync"]:
             self.assertNotIn(value, runtime)
         self.assertTrue(Path(".dockerignore").read_text().startswith("**\n"))
         self.assertIn("COPY LICENSE", runtime)

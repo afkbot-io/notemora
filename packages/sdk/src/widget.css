@@ -562,3 +562,13 @@ textarea {
 :host([data-theme="dark"]) {
   color-scheme: dark;
 }
+
+.change-note {
+  padding: 10px 12px;
+  margin: 8px 0;
+  border-inline-start: 3px solid #e32654;
+  background: light-dark(#fff2f5, #432532);
+  border-radius: 6px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

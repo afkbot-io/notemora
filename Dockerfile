@@ -24,6 +24,12 @@ ARG VCS_REF=local
 LABEL org.opencontainers.image.revision=$VCS_REF
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 REVIEW_API_HOST=0.0.0.0 REVIEW_API_PORT=8990 REVIEW_COMMIT_SHA=$VCS_REF
+RUN apt-get update && apt-get install -y --no-install-recommends chromium chromium-sandbox fonts-liberation && rm -rf /var/lib/apt/lists/*
+COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
+COPY --from=frontend /build/node_modules/playwright-core ./node_modules/playwright-core
+COPY --from=frontend /build/node_modules/pngjs ./node_modules/pngjs
+COPY scripts/inspect-site.mjs scripts/
+COPY apps/web/src/page-comparison.ts apps/web/src/row-alignment.ts apps/web/src/change-summary.ts ./apps/web/src/
 COPY --from=backend /app/.venv /app/.venv
 COPY apps/api/alembic apps/api/alembic
 COPY alembic.ini ./

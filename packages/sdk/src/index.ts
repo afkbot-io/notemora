@@ -1,3 +1,5 @@
+import { listenForDiscussion, tags } from "./inspection";
+export { inspectElements } from "./inspection";
 import { rememberPanelFocus } from "./panel-focus";
 import { widgetToolbar } from "./widget-toolbar";
 import { appendComments } from "./comment-panel";
@@ -79,6 +81,7 @@ interface Draft {
   prepared?: MessageInput;
 }
 interface Selection {
+  summary?: string;
   anchor: ReviewAnchor;
   context: ReviewContext;
   threadId?: string;
@@ -771,7 +774,13 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       }
     } else if (selected && samePage(selected.context, context())) {
       const node = locate(selected.anchor);
-      if (node) return highlighter.show(node, reveal ? "reveal" : "selected");
+      if (node)
+        return highlighter.show(
+          node,
+          reveal ? "reveal" : "selected",
+          null,
+          selected.summary ? selected.anchor.label : undefined,
+        );
     }
     highlighter.hide();
   }
@@ -949,11 +958,11 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       "back link",
     );
     back.prepend(icon("back"));
-    body.append(
-      back,
-      element("div", selected.context.pageTitle, "block-label"),
-    );
-    if (selected.context.sitePath)
+    body.append(back);
+    if (selected.summary)
+      body.append(element("p", selected.summary, "change-note"));
+    else body.append(element("div", selected.context.pageTitle, "block-label"));
+    if (!selected.summary && selected.context.sitePath)
       body.append(
         element("p", selected.context.sitePath, "block-label thread-route"),
       );
@@ -975,7 +984,8 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     controls.append(show);
     body.append(controls);
     const thread = selectedThread;
-    if (!thread) body.append(element("p", "Новое обсуждение", "muted"));
+    if (!thread && !selected.summary)
+      body.append(element("p", "Новое обсуждение", "muted"));
     if (thread?.reviewClosed)
       body.append(element("p", "Проверка закрыта", "muted"));
     const comments = thread?.comments ?? [];
@@ -1101,6 +1111,32 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     }
   }
 
+  function renderToolbar(count: number) {
+    if (options.toolbar !== false && !(panel && selected?.summary))
+      ui.append(
+        widgetToolbar({
+          active,
+          picking,
+          panel,
+          session: Boolean(session),
+          count,
+          toggle: () => {
+            active = !active;
+            panel = active;
+            picking = false;
+            render();
+          },
+          pick: () => {
+            if (!busy) {
+              picking = !picking;
+              panel = !picking;
+              render();
+            }
+          },
+        }),
+      );
+  }
+
   function render() {
     if (destroyed) return;
     if (
@@ -1136,29 +1172,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     const previousDiscussion = previousBody?.dataset.discussion;
     const scrollTop = previousBody?.scrollTop ?? 0;
     ui.replaceChildren();
-    if (options.toolbar !== false)
-      ui.append(
-        widgetToolbar({
-          active,
-          picking,
-          panel,
-          session: Boolean(session),
-          count,
-          toggle: () => {
-            active = !active;
-            panel = active;
-            picking = false;
-            render();
-          },
-          pick: () => {
-            if (!busy) {
-              picking = !picking;
-              panel = !picking;
-              render();
-            }
-          },
-        }),
-      );
+    renderToolbar(count);
 
     if (picking)
       ui.append(element("div", "Выберите элемент · Esc — отмена", "pick-hint"));
@@ -1212,7 +1226,21 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   function inside(event: Event) {
     return event.composedPath().includes(host);
   }
-  function chooseTarget(node: Element, point?: { x: number; y: number }) {
+  if (options.siteSessionPath && parent !== window)
+    listenForDiscussion(origin, signal, (node, summary) => {
+      if (!enabled || busy) return;
+      active = true;
+      const target =
+        node && visibleRect(node) ? node : document.documentElement;
+      chooseTarget(target, undefined, summary);
+      if (session) void load();
+      else void login();
+    });
+  function chooseTarget(
+    node: Element,
+    point?: { x: number; y: number },
+    summary?: string,
+  ) {
     if (!visibleRect(node)) return;
     const rect = node.getBoundingClientRect();
     const atPointer =
@@ -1233,12 +1261,14 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       render();
       return;
     }
+    if (summary && !node.hasAttribute("data-review-label"))
+      anchor.label = tags[node.localName] ?? "Блок";
     const page = context();
     const existing = live().find(
       (thread) =>
         samePage(thread.context, page) && thread.anchor.key === anchor.key,
     );
-    choose({ anchor, context: page, threadId: existing?.id });
+    choose({ anchor, context: page, threadId: existing?.id, summary });
   }
   function captureEvent(event: Event) {
     if (!enabled || inside(event)) return;

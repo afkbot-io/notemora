@@ -29,7 +29,12 @@ export function createHighlighter(shadow: ShadowRoot, controls: HTMLElement) {
 
   return {
     /** Перерисовывает видимую часть блока; положение подписи ограничено viewport в CSS px. */
-    show(node: Element, kind: HighlightKind, base?: Element | null) {
+    show(
+      node: Element,
+      kind: HighlightKind,
+      base?: Element | null,
+      selectedLabel?: string,
+    ) {
       const rect = visibleRect(node);
       if (!rect) return hide();
       if (box.dataset.reviewHighlight !== kind) {
@@ -41,7 +46,7 @@ export function createHighlighter(shadow: ShadowRoot, controls: HTMLElement) {
       controls.hidden = !picking;
       caption.classList.toggle("target-caption--pick", picking);
       box.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;`;
-      const text = anchorLabel(node);
+      const text = selectedLabel ?? anchorLabel(node);
       if (label.textContent !== text) label.textContent = text;
       const { width, height } = caption.getBoundingClientRect();
       const position = (picking && base && visibleRect(base)) || rect;

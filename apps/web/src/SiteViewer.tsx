@@ -471,6 +471,24 @@ export function SiteViewer({
           position={diffPosition}
           viewport={viewport}
           active={diff}
+          discuss={(key, summary) => {
+            setShowOther(false);
+            setDiff(false);
+            iframe.current?.contentWindow?.postMessage(
+              {
+                type: "notemora:discuss",
+                key,
+                summary:
+                  "v" +
+                  compare.version +
+                  " → v" +
+                  access.view.version +
+                  " · " +
+                  summary,
+              },
+              "*",
+            );
+          }}
           key={[
             compare.version,
             access.view.version,

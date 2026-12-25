@@ -1,3 +1,4 @@
+import { explain } from "./change-summary";
 import { createPortal } from "react-dom";
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { z } from "zod/mini";
@@ -26,6 +27,7 @@ type Versions = {
   right: number;
   compact: boolean;
   active: boolean;
+  discuss: (key: string | undefined, summary: string) => void;
   viewport: React.RefObject<HTMLDivElement | null>;
   tools: HTMLDivElement | null;
   position: React.RefObject<number>;
@@ -123,6 +125,17 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
   const [revision, setRevision] = useState(0);
 
   const [error, setError] = useState("");
+  const [zones, setZones] = useState<
+    {
+      pick: (x: number, y: number) => ReturnType<typeof explain>;
+      key?: string;
+      summary: string;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }[]
+  >([]);
   const [rows, setRows] = useState<number[]>();
   const [index, setIndex] = useState(-1);
   useLayoutEffect(() => {
@@ -137,7 +150,7 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
   useEffect(() => {
     const controller = new AbortController();
     snapshots(controller.signal)
-      .then(([a, b]) => {
+      .then(([a, b, oldBlocks, newBlocks]) => {
         if (controller.signal.aborted) return;
         const [before, after] = props.left < props.right ? [a, b] : [b, a];
         const { result, regions } = highlight(before, after);
@@ -160,6 +173,26 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
           ctx.fill();
           ctx.stroke();
         }
+        setZones(
+          regions.map((area) => {
+            const x = Math.max(0, area.left - 24),
+              y = Math.max(0, area.top - 6);
+            const width = Math.min(result.width, area.right + 25) - x;
+            const height = Math.min(result.height, area.bottom + 7) - y;
+            return {
+              pick: (u: number, v: number) =>
+                explain(area, oldBlocks, newBlocks, {
+                  x: x + u * width,
+                  y: y + v * height,
+                }),
+              ...explain(area, oldBlocks, newBlocks),
+              left: x / result.width,
+              top: y / result.height,
+              width: width / result.width,
+              height: height / result.height,
+            };
+          }),
+        );
         setRows(regions.map((area) => area.top));
         cache(true);
       })
@@ -347,6 +380,39 @@ function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
                   />
                 ),
               )}
+              {rows &&
+                (!props.compact || !showOld) &&
+                zones.map((zone, i) => {
+                  const factor = props.compact ? 100 : 50;
+                  return (
+                    <button
+                      type="button"
+                      className="change-zone"
+                      key={i}
+                      style={{
+                        left: 100 - factor + zone.left * factor + "%",
+                        top: zone.top * 100 + "%",
+                        width: zone.width * factor + "%",
+                        height: zone.height * 100 + "%",
+                      }}
+                      title={zone.summary + " Обсудить в v" + props.right}
+                      aria-label={
+                        "Обсудить изменение " + (i + 1) + ". " + zone.summary
+                      }
+                      onClick={(event) => {
+                        const rect =
+                          event.currentTarget.getBoundingClientRect();
+                        const target = event.detail
+                          ? zone.pick(
+                              (event.clientX - rect.left) / rect.width,
+                              (event.clientY - rect.top) / rect.height,
+                            )
+                          : zone;
+                        props.discuss(target.key, target.summary);
+                      }}
+                    />
+                  );
+                })}
             </div>
           </div>
         </div>

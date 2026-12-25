@@ -316,3 +316,101 @@ def test_all_projects_token_follows_membership_and_expires_within_one_year(api, 
     assert mcp_projects(selected) == {project["id"]}
     assert owner.delete(f"{route}/{user_id}").status_code == 204
     assert mcp_projects(token) == set()
+
+
+def test_agent_can_inspect_compare_and_comment(api, project):
+    """Агент открывает страницу и обсуждает элемент только в разрешённой версии."""
+    from uuid import uuid4
+
+    client, _ = api
+    owner = issue(
+        client, project, ["sites:publish", "comments:read", "comments:write", "screenshots:read"]
+    )
+    reader = issue(client, project, ["comments:read"])
+    other = client.post("/api/projects", json={"name": "Другой"}).json()
+    outsider = issue(client, other, ["comments:read", "comments:write"])
+    scope = {"project_id": project["id"]}
+    for size in (20, 32):
+        html = f'<h1 data-review-id="hero" style="font-size:{size}px">Заголовок</h1><input value="never-read"><div data-review-private>never-read</div><script>document.body.insertAdjacentHTML("beforeend",\'<button data-review-id="buy">Заказ</button>\')</script>'
+        site = tool(
+            client,
+            owner,
+            "publish_site",
+            **scope,
+            name="Пример",
+            files=[{"path": "index.html", "content": html}],
+        )["structuredContent"]
+        scope["site_id"] = site["id"]
+    scope["version"] = 2
+    assert tool(client, outsider, "open_site", **scope)["isError"]
+    assert tool(client, reader, "get_site_image", **scope)["isError"]
+    assert tool(client, reader, "open_site", **scope, path="https://example.test/")["isError"]
+    assert tool(client, reader, "get_visual_changes", **scope, before=2)["isError"]
+    if not Path("packages/sdk/dist/review.js").is_file():
+        import pytest
+
+        pytest.skip("Для проверки браузера соберите SDK и установите Chromium")
+    opened = tool(client, reader, "open_site", **scope)
+    assert not opened.get("isError"), opened
+    assert "never-read" not in str(opened)
+    assert "id:buy" in str(opened)
+    diff = tool(client, reader, "get_visual_changes", **scope, before=1)
+    assert "Текст стал крупнее" in str(diff), diff
+    scope["element_key"] = "id:hero"
+    block = tool(client, reader, "select_site_element", **scope)
+    assert "hero" in str(block)
+    payload = dict(**scope, body="Проверить заголовок", request_id=str(uuid4()))
+    assert tool(client, reader, "comment_site_element", **payload)["isError"]
+    assert tool(client, outsider, "comment_site_element", **payload)["isError"]
+    first = tool(client, owner, "comment_site_element", **payload)
+    assert not first.get("isError"), first
+    saved = first["structuredContent"]
+    assert saved["anchor"]["key"] == "id:hero" and saved["context"]["build"] == "v2"
+    assert (
+        tool(client, owner, "comment_site_element", **payload)["structuredContent"]["id"]
+        == saved["id"]
+    )
+    assert tool(client, reader, "select_site_element", **{**scope, "version": 55})["isError"]
+    page_thread = tool(
+        client,
+        owner,
+        "comment_site_element",
+        **{**payload, "element_key": "html", "request_id": str(uuid4())},
+    )
+    assert page_thread["structuredContent"]["anchor"]["key"] == "html"
+    screenshot = tool(client, owner, "get_site_image", **scope, width=390)
+    assert screenshot["content"][0]["type"] == "image", str(screenshot)[:200]
+    assert screenshot["content"][0]["data"].startswith("iVBOR")
+    assert tool(client, owner, "comment_site_element", **{**payload, "element_key": "id:missing"})[
+        "isError"
+    ]
+    assert (
+        tool(client, reader, "get_thread", project_id=project["id"], thread_id=saved["id"])[
+            "structuredContent"
+        ]["id"]
+        == saved["id"]
+    )
+
+
+def test_inspection_requires_current_access(api, project, monkeypatch):
+    """Проверяет отзыв токена во время рендера даже в окружениях без Chromium."""
+    client, _ = api
+    owner = issue(client, project, ["sites:publish", "comments:read"])
+    scope = {"project_id": project["id"]}
+    site = tool(
+        client,
+        owner,
+        "publish_site",
+        **scope,
+        name="Тест",
+        files=[{"path": "index.html", "content": "<p>Пример</p>"}],
+    )["structuredContent"]
+    scope.update(site_id=site["id"], version=1)
+
+    def revoke(pages, viewport, image):
+        assert len(pages) == 1 and not image
+        assert client.delete("/api/tokens/" + owner["id"]).status_code == 204
+        return {"blocks": []}
+
+    monkeypatch.setattr("review_platform.inspection_routes.render", revoke)
+    assert tool(client, owner, "open_site", **scope)["isError"]

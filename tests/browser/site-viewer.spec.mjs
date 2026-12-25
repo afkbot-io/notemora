@@ -876,6 +876,22 @@ test.describe("сенсорный просмотр", () => {
         ),
     );
     await expect(snapshot).toBeVisible({ timeout: 15000 });
+    await page
+      .getByRole("button", { name: /Обсудить изменение 1/ })
+      .first()
+      .tap();
+    const newer = page.frameLocator("iframe.primary-view");
+    await expect(
+      newer.getByRole("textbox", { name: "Комментарий" }),
+    ).toBeVisible();
+    await expect(newer.getByText(/v1 → v2/)).toBeVisible();
+    await expect(newer.getByRole("toolbar")).toBeHidden({ timeout: 800 });
+    if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+      await page.screenshot({
+        path: process.env.NOTEMORA_SCREENSHOTS + "/comment-390.png",
+      });
+    await newer.getByRole("button", { name: "Закрыть комментарии" }).tap();
+    await expect(newer.getByRole("toolbar")).toBeVisible();
     expect(targets.length).toBeGreaterThanOrEqual(4);
     expect(targets.every((t) => t === "/guide?mode=demo#intro")).toBeTruthy();
   });
@@ -1212,4 +1228,64 @@ test("сравнение с первой версии очищает кэш пр
   await expect(marked).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(1);
   await expect(open).toBeFocused();
+});
+
+test("красная область открывает комментарий на блоке новой версии", async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.route(
+    origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+    (r) =>
+      r.fulfill({
+        json: { added: [], removed: [], changed: ["index.html"], unchanged: 0 },
+      }),
+  );
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  const right = page.frameLocator('iframe[title="Версия 2"]');
+  const left = page.frameLocator('iframe[title="Версия 1"]');
+  await left.locator("h1").evaluate((el) => (el.textContent = "Одинаково"));
+  await right.locator("h1").evaluate((el) => {
+    el.textContent = "Одинаково";
+    el.style.fontSize = "44px";
+    el.setAttribute("data-review-id", "hero");
+  });
+  await left
+    .locator("h1")
+    .evaluate((el) => el.setAttribute("data-review-id", "hero"));
+  await page.getByRole("button", { name: "Различия" }).click();
+  await expect(page.getByLabel("Подсветка изменений")).toBeVisible();
+  const zone = page.getByRole("button", { name: /Обсудить изменение 1/ });
+  await zone.click({ timeout: 2000 });
+  const widget = right.locator("[data-review-widget]");
+  await expect(widget.getByText(/Текст стал крупнее/)).toBeVisible();
+  await expect(left.getByRole("textbox", { name: "Комментарий" })).toHaveCount(
+    0,
+  );
+  if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+    await page.screenshot({
+      path: process.env.NOTEMORA_SCREENSHOTS + "/comment.png",
+    });
+  await widget
+    .getByRole("textbox", { name: "Комментарий" })
+    .fill("Проверить размер");
+  const post = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url().endsWith("/threads"),
+  );
+  await widget.getByRole("button", { name: "Отправить" }).click();
+  const data = (await post).postDataJSON();
+  expect(data.anchor.key).toBe("id:hero");
+  expect(data.context.sitePath).toBe("/guide?mode=demo&fixtureVersion=2#intro");
+  await expect(
+    widget.getByText("Проверить размер", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Различия" }).click();
+  await zone.press("Enter");
+  await expect(
+    widget.getByText("Проверить размер", { exact: true }),
+  ).toBeVisible();
+  await expect(widget.getByText(/Текст стал крупнее/)).toBeVisible();
 });

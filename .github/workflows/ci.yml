@@ -80,6 +80,7 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build --build-arg VCS_REF=${{ github.sha }} --tag notemora:ci .
+      - run: sh scripts/ci/check-inspector.sh notemora:ci
       - name: Validate production Compose configuration
         env:
           POSTGRES_PASSWORD: synthetic-only
