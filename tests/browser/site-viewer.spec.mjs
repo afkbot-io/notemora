@@ -1058,7 +1058,7 @@ test("направление синхронизации задаёт после�
   await expect(sync).toBeEnabled();
   expect(opens).toHaveLength(3);
 });
-test("смена пары сохраняет подсветку на более новой версии и общую прокрутку", async ({
+test("переключение подсветки сохраняет пару и кэш, справа доступны только новые версии", async ({
   page,
   context,
 }) => {
@@ -1081,6 +1081,19 @@ test("смена пары сохраняет подсветку на более 
       },
     });
   });
+  const openings = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/site-access/sandbox") && r.method() === "POST")
+      openings.push(r.postDataJSON().version);
+  });
+  await page.addInitScript(() =>
+    window.addEventListener("message", (e) => {
+      if (e.data?.type === "notemora:compare")
+        document.body.dataset.captures = String(
+          Number(document.body.dataset.captures || 0) + 1,
+        );
+    }),
+  );
   const pairs = [];
   await page.route(
     origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
@@ -1103,17 +1116,100 @@ test("смена пары сохраняет подсветку на более 
   const marked = page.getByLabel("Подсветка изменений");
   await expect(marked).toBeVisible();
   await page.locator(".diff-scroll").evaluate((el) => (el.scrollTop = 510));
-  await page.getByLabel("Сравнить с версией").selectOption("3");
+  const right = page.getByLabel("Версия справа");
+  const left = page.getByLabel("Сравнить с версией");
+  const firstFrame = page
+    .frameLocator('iframe[title="Версия 1"]')
+    .locator("body");
+  await toggle.click();
+  await expect(marked).toBeHidden();
+  await expect
+    .poll(() => firstFrame.evaluate(() => scrollY), { timeout: 1800 })
+    .toBe(510);
+  await firstFrame.evaluate(() => scrollTo(0, 690));
+  await page.mouse.click(100, 300);
+  await toggle.click();
+  await expect
+    .poll(() => page.locator(".diff-scroll").evaluate((el) => el.scrollTop))
+    .toBe(690);
+  await expect(marked).toBeVisible();
+  await expect(firstFrame).toHaveAttribute("data-captures", "1");
+  expect(pairs).toHaveLength(1);
+  expect(openings).toHaveLength(2);
+  expect(
+    await right
+      .locator("option")
+      .evaluateAll((options) => options.map((o) => o.value)),
+  ).toEqual(["3", "2"]);
+  await right.selectOption("3");
+  await expect(marked).toHaveAttribute("data-version", "3");
+  await expect(marked).toBeVisible();
+  await left.selectOption("2");
+  await expect(right.locator("option")).toHaveCount(1);
+  await expect(right).toHaveValue("3");
+  await expect(
+    page.frameLocator('iframe[title="Версия 2"]').locator("h1"),
+  ).toHaveText("Сборка 2");
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(marked).toBeVisible();
   await expect(marked).toHaveAttribute("data-version", "3");
   await expect(page.locator(".diff-stack canvas:visible")).toHaveCount(2);
   await expect
     .poll(() => page.locator(".diff-scroll").evaluate((el) => el.scrollTop))
-    .toBe(510);
+    .toBe(690);
   expect(pairs.at(-1)).toBe("?before=2&after=3");
   await expect(page.getByRole("button", { name: "Наложение" })).toHaveCount(0);
   await expect(page.getByRole("slider")).toHaveCount(0);
   await toggle.click();
   await expect(page.locator(".comparing iframe:visible")).toHaveCount(2);
+});
+
+test("сравнение с первой версии очищает кэш при навигации и закрытии", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  let reports = 0;
+  await page.route(
+    origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+    (r) => {
+      reports++;
+      return r.fulfill({
+        json: { added: [], removed: [], changed: [], unchanged: 1 },
+      });
+    },
+  );
+  await page.goto(origin + pagePath);
+  await page.getByLabel("Версия сайта").selectOption("1");
+  await expect(page.frameLocator("iframe").locator("h1")).toHaveText(
+    "Сборка 1",
+  );
+  const open = page.getByRole("button", { name: "Сравнить версии" });
+  const start = await open.boundingBox();
+  await open.click();
+  await expect(page.getByLabel("Сравнить с версией")).toHaveValue("1");
+  await expect(page.getByLabel("Версия справа")).toHaveValue("2");
+  const close = page.getByRole("button", { name: "Закрыть сравнение" });
+  await expect(close).toHaveAttribute("aria-pressed", "true");
+  expect((await close.boundingBox()).x).toBe(start.x);
+  const toggle = page.getByRole("button", { name: "Различия", exact: true });
+  const location = await toggle.boundingBox();
+  const marked = page.getByLabel("Подсветка изменений");
+  await toggle.click();
+  await expect(marked).toBeVisible();
+  expect((await toggle.boundingBox()).x).toBe(location.x);
+  await toggle.click();
+  await page
+    .frameLocator('iframe[title="Версия 2"]')
+    .getByText("Итоги")
+    .click();
+  await expect(page).toHaveURL(/#summary$/);
+  await expect(marked).toHaveCount(0);
+  await toggle.click();
+  await expect(marked).toBeVisible();
+  await expect.poll(() => reports).toBe(2);
+  await close.click();
+  await expect(marked).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(1);
+  await expect(open).toBeFocused();
 });

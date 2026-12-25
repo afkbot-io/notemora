@@ -150,6 +150,8 @@ export function highlight(a: ImageData, b: ImageData) {
   const width = a.width,
     height = Math.max(a.height, b.height);
   const result = new ImageData(width, height);
+  // Сохраняем исходные цвета, чтобы удалённые буквы не проступали поверх текста.
+  result.data.set(b.data);
   const regions: {
     left: number;
     right: number;
@@ -193,13 +195,6 @@ export function highlight(a: ImageData, b: ImageData) {
       area.right = Math.max(area.right, x);
       last = row;
     }
-    for (let k = 0; k < 3; k++) {
-      const channel = b.data[i + k]!;
-      result.data[i + k] = changed
-        ? channel * 0.84 + (k === 0 ? 40 : k === 1 ? 8 : 18)
-        : channel;
-    }
-    result.data[i + 3] = 255;
   }
   return { result, regions };
 }

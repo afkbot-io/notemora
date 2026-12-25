@@ -88,17 +88,62 @@ export function usePageSync(
       setError(true);
       return;
     }
+    readPosition(source, ({ left, top }) => {
+      if (dest !== destination.current?.contentWindow) return;
+      if (route.current === mainRoute) {
+        scrollFrame(dest, { left, top });
+        return;
+      }
+      if (fromLeft) {
+        const request = new AbortController();
+        active.current = request;
+        setReading(true);
+        void openPrimary(target, request.signal)
+          .then(() => {
+            if (!request.signal.aborted)
+              pending.current = {
+                comparison,
+                position: { left, top },
+                toPrimary: true,
+              };
+          })
+          .catch(() => {
+            if (!request.signal.aborted) setError(true);
+          })
+          .finally(() => {
+            if (!request.signal.aborted) setReading(false);
+          });
+        return;
+      }
+      const next = { version: comparison.version, target };
+      pending.current = {
+        comparison: next,
+        position: { left, top },
+        toPrimary: false,
+      };
+      navigate(next);
+    });
+  }
+  function readPosition(
+    source: Window,
+    done: (position: Position) => void,
+    fallback?: () => void,
+  ) {
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
     const id = crypto.randomUUID();
     setReading(true);
     setError(false);
-    const timer = setTimeout(() => {
-      controller.abort();
-      setReading(false);
-      setError(true);
-    }, 2000);
+    const timer = setTimeout(
+      () => {
+        controller.abort();
+        setReading(false);
+        if (fallback) fallback();
+        else setError(true);
+      },
+      fallback ? 300 : 2000,
+    );
     controller.signal.addEventListener("abort", () => clearTimeout(timer), {
       once: true,
     });
@@ -116,43 +161,47 @@ export function usePageSync(
         if (!Number.isFinite(left) || !Number.isFinite(top)) return;
         controller.abort();
         setReading(false);
-        if (dest !== destination.current?.contentWindow) return;
-        if (route.current === mainRoute) {
-          scrollFrame(dest, { left, top });
-          return;
-        }
-        if (fromLeft) {
-          const request = new AbortController();
-          active.current = request;
-          setReading(true);
-          void openPrimary(target, request.signal)
-            .then(() => {
-              if (!request.signal.aborted)
-                pending.current = {
-                  comparison,
-                  position: { left, top },
-                  toPrimary: true,
-                };
-            })
-            .catch(() => {
-              if (!request.signal.aborted) setError(true);
-            })
-            .finally(() => {
-              if (!request.signal.aborted) setReading(false);
-            });
-          return;
-        }
-        const next = { version: comparison.version, target };
-        pending.current = {
-          comparison: next,
-          position: { left, top },
-          toPrimary: false,
-        };
-        navigate(next);
+        done({ left, top });
       },
       { signal: controller.signal },
     );
     source.postMessage({ type: "notemora:read-position", id }, "*");
+  }
+
+  /** Переносит прокрутку при смене живых страниц и их снимков. */
+  function toggleSnapshots(
+    enabled: boolean,
+    viewport: HTMLDivElement | null,
+    position: RefObject<number>,
+    update: (enabled: boolean) => void,
+  ) {
+    if (enabled) {
+      if (
+        viewport &&
+        viewport.querySelector("canvas:not([hidden])")?.clientWidth
+      ) {
+        position.current = viewport.scrollTop;
+        for (const ref of [primary, secondary]) {
+          const frame = ref.current?.contentWindow;
+          if (frame) scrollFrame(frame, { left: 0, top: position.current });
+        }
+      }
+      update(false);
+      return;
+    }
+    const source = (fromLeft ? secondary : primary).current?.contentWindow;
+    if (!source) {
+      update(true);
+      return;
+    }
+    readPosition(
+      source,
+      ({ top }) => {
+        position.current = top;
+        update(true);
+      },
+      () => update(true),
+    );
   }
   function loaded(frame: HTMLIFrameElement) {
     const toPrimary = frame === primary.current;
@@ -163,5 +212,14 @@ export function usePageSync(
     if (job.comparison === comparison && frame.contentWindow)
       scrollFrame(frame.contentWindow, job.position);
   }
-  return { fromLeft, secondary, route, synchronize, loaded, error, reading };
+  return {
+    fromLeft,
+    secondary,
+    route,
+    synchronize,
+    loaded,
+    error,
+    reading,
+    toggleSnapshots,
+  };
 }

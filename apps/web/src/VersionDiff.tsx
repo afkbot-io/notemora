@@ -25,6 +25,8 @@ type Versions = {
   left: number;
   right: number;
   compact: boolean;
+  active: boolean;
+  viewport: React.RefObject<HTMLDivElement | null>;
   tools: HTMLDivElement | null;
   position: React.RefObject<number>;
 };
@@ -89,7 +91,15 @@ function paint(
   return ctx;
 }
 
+/** Храним только готовые холсты текущей пары до закрытия сравнения. */
 export function VersionDiff(props: Versions) {
+  const [cached, setCached] = useState(false);
+  if (!props.active && !cached) return null;
+  return <CapturedPair {...props} cache={setCached} />;
+}
+
+function CapturedPair(props: Versions & { cache: (ready: boolean) => void }) {
+  const { active, cache } = props;
   const files = useFiles(props);
   const [showFiles, setShowFiles] = useState(false);
   const newer = Math.max(props.left, props.right);
@@ -97,7 +107,7 @@ export function VersionDiff(props: Versions) {
   const [showOld, setShowOld] = useState(false);
   const original = useRef<HTMLCanvasElement>(null),
     marked = useRef<HTMLCanvasElement>(null);
-  const scroll = useRef<HTMLDivElement>(null);
+  const scroll = props.viewport;
   const [scrollable, setScrollable] = useState(false);
   useEffect(() => {
     const viewport = scroll.current;
@@ -117,13 +127,13 @@ export function VersionDiff(props: Versions) {
   const [index, setIndex] = useState(-1);
   useLayoutEffect(() => {
     const viewport = scroll.current;
-    if (!rows || !viewport) return;
+    if (!active || !rows || !viewport) return;
     viewport.scrollTop = props.position.current;
     // Событие scroll может прийти уже после смены версии в WebKit.
     return () => {
       props.position.current = viewport.scrollTop;
     };
-  }, [rows, props.position]);
+  }, [active, rows, props.position, scroll]);
   useEffect(() => {
     const controller = new AbortController();
     snapshots(controller.signal)
@@ -151,6 +161,7 @@ export function VersionDiff(props: Versions) {
           ctx.stroke();
         }
         setRows(regions.map((area) => area.top));
+        cache(true);
       })
       .catch((reason) => {
         if (!controller.signal.aborted) {
@@ -160,11 +171,13 @@ export function VersionDiff(props: Versions) {
       })
       .finally(() => controller.abort());
     return () => controller.abort();
-  }, [revision, props.left, props.right]);
+  }, [revision, props.left, props.right, cache]);
   useEffect(() => {
     let timer: number | undefined;
     function resize() {
       window.clearTimeout(timer);
+      cache(false);
+      if (!active) return;
       timer = window.setTimeout(() => {
         setIndex(-1);
         setError("");
@@ -176,7 +189,7 @@ export function VersionDiff(props: Versions) {
       window.clearTimeout(timer);
       window.removeEventListener("resize", resize);
     };
-  }, []);
+  }, [active, cache]);
   function jump(direction: number) {
     const el = scroll.current;
     if (!el || !rows?.length || !marked.current) return;
@@ -195,6 +208,11 @@ export function VersionDiff(props: Versions) {
   }
   const toolbar = (
     <div className="diff-tools">
+      {!rows && !error && !props.compact && (
+        <span className="busy" role="status">
+          Сравниваем…
+        </span>
+      )}
       {rows && (
         <div className="diff-jump" role="status">
           {rows.length && !scrollable ? (
@@ -236,6 +254,7 @@ export function VersionDiff(props: Versions) {
         title="Обновить снимки"
         disabled={!rows && !error}
         onClick={() => {
+          cache(false);
           setIndex(-1);
           setRows(undefined);
           setError("");
@@ -260,34 +279,40 @@ export function VersionDiff(props: Versions) {
   );
   const versions = [props.left, props.right];
   return (
-    <section className="diff-view" aria-label="Различия версий">
-      {props.compact
-        ? toolbar
-        : props.tools && createPortal(toolbar, props.tools)}
+    <section
+      className="diff-view"
+      hidden={!active}
+      aria-busy={!rows && !error}
+      aria-label="Различия версий"
+    >
+      {active &&
+        (props.compact
+          ? toolbar
+          : props.tools && createPortal(toolbar, props.tools))}
       <div className="diff-body">
         {showFiles && <Files files={files} />}
         <div className="diff-pages">
-          <div className="diff-labels">
-            {versions.map((version) => {
-              const latest = version === newer;
-              const label = (
-                <>
-                  v{version} {latest ? "· Новая" : "· Прежняя"}
-                </>
-              );
-              return props.compact ? (
-                <button
-                  key={version}
-                  aria-pressed={latest !== showOld}
-                  onClick={() => setShowOld(!latest)}
-                >
-                  {label}
-                </button>
-              ) : (
-                <span key={version}>{label}</span>
-              );
-            })}
-          </div>
+          {props.compact && (
+            <div className="diff-labels">
+              {versions.map((version) => {
+                const latest = version === newer;
+                const label = (
+                  <>
+                    v{version} {latest ? "· Новая" : "· Прежняя"}
+                  </>
+                );
+                return (
+                  <button
+                    key={version}
+                    aria-pressed={latest !== showOld}
+                    onClick={() => setShowOld(!latest)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div
             className="diff-scroll"
             ref={scroll}
