@@ -18,7 +18,8 @@ verify:api:
   image: $NOTEMORA_CI_PYTHON_IMAGE
   stage: verify
   tags: ["$NOTEMORA_CI_MEDIUM"]
-  timeout: 15m
+  # GitLab учитывает ожидание ресурсов Kubernetes в таймауте задания.
+  timeout: 45m
   services:
     - name: $NOTEMORA_CI_POSTGRES_IMAGE
       alias: postgres
@@ -49,7 +50,7 @@ verify:ui:
   image: $NOTEMORA_CI_PLAYWRIGHT_IMAGE
   stage: verify
   tags: ["$NOTEMORA_CI_MEDIUM"]
-  timeout: 15m
+  timeout: 45m
   variables:
     OPENSSL_CONF: '$CI_PROJECT_DIR/scripts/ci/openssl-no-mlkem.cnf'
   before_script:

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expectAligned } from "./widget-fixture.mjs";
 
@@ -18,7 +19,8 @@ async function openSandbox(route, { denied, routed, withVersions }) {
   expect(route.request().postDataJSON()).toMatchObject({ siteId });
   if (!routed) expect(target).toBe("/guide?mode=demo#intro");
   const view = new URL(target, origin);
-  view.searchParams.set("__notemora_view", "fixture");
+  // Каждому открытию sandbox API выдаёт отдельную сессию, даже для прежнего пути.
+  view.searchParams.set("__notemora_view", randomUUID());
   if (withVersions) view.searchParams.set("fixtureVersion", version);
   return route.fulfill(
     denied
@@ -1007,6 +1009,8 @@ test("синхронизация страниц переносит прокру�
   await expect(secondary.locator("h1")).toHaveText("Сборка 1");
   const sync = page.getByRole("button", { name: "Синхронизировать страницы" });
   const position = () => secondary.evaluate(() => scrollY);
+  const leftFrame = page.locator('iframe[title="Версия 1"]');
+  const original = await leftFrame.getAttribute("src");
   await secondary.evaluate((el) => (el.dataset.keep = "yes"));
   for (const y of [710, 420]) {
     await primary.evaluate((_, top) => scrollTo(0, top), y);
@@ -1019,6 +1023,7 @@ test("синхронизация страниц переносит прокру�
   await expect(secondary.locator("article")).toBeHidden();
   await sync.click();
   await expect(secondary.locator("article")).toBeVisible();
+  await expect(leftFrame).not.toHaveAttribute("src", original);
   await expect.poll(position).toBe(420);
   expect(opens).toBe(3);
 });
