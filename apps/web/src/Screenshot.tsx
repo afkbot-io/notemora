@@ -53,7 +53,7 @@ export function Screenshot({
       />
     </a>
   ) : (
-    <p className="muted" role="status">
+    <p className="muted busy" role="status">
       Загружаем снимок…
     </p>
   );

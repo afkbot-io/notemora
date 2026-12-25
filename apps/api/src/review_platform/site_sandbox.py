@@ -98,6 +98,19 @@ def _reuse_preview(
     return None
 
 
+def _version_target(db: Session, build: PublishedSiteVersion, target: str) -> str:
+    """Сохраняет переход к обсуждению, а для отсутствующей страницы открывает корень версии."""
+    target_url = urlsplit(target)
+    if target != "/" and THREAD_PARAM not in parse_qs(target_url.query):
+        document, directory = site_document(
+            db, build, unquote(target_url.path).removeprefix("/"), metadata_only=True
+        )
+        if document is None and not directory:
+            return "/"
+
+    return target
+
+
 @router.post("/site-access/sandbox")
 def open_sandbox(
     body: SiteOpen,
@@ -122,17 +135,8 @@ def open_sandbox(
     build = next((row for row in versions if row.version == version), None)
     if build is None:
         raise HTTPException(404, "Версия сайта недоступна")
-    target_url = urlsplit(target)
-    if (
-        body.version is not None
-        and target != "/"
-        and THREAD_PARAM not in parse_qs(target_url.query)
-    ):
-        document, directory = site_document(
-            db, build, unquote(target_url.path).removeprefix("/"), metadata_only=True
-        )
-        if document is None and not directory:
-            target = "/"
+    if body.version is not None:
+        target = _version_target(db, build, target)
 
     def preview_result(identifier: str):
         """Выдаёт обложку в рамках сессии именно этой сборки."""

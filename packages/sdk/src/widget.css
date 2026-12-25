@@ -132,7 +132,8 @@ kbd {
   display: flex;
   flex-direction: column;
   background: light-dark(white, #1a202c);
-  border-radius: 15px;
+  border-radius: 16px;
+  border: 1px solid var(--review-border);
   box-shadow:
     0 4px 12px #18243814,
     0 20px 64px #18243829;
@@ -462,6 +463,25 @@ textarea {
   text-align: center;
   display: grid;
   gap: 12px;
+}
+.empty[role="status"]::before {
+  content: "";
+  justify-self: center;
+  width: 18px;
+  height: 18px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .empty[role="status"]::before {
+    animation: review-wait 0.8s linear infinite;
+  }
+}
+@keyframes review-wait {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .back {
   margin-bottom: 16px;

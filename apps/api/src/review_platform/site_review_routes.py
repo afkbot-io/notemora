@@ -13,6 +13,8 @@ from .models import Comment, PublishedSite, SiteReview, Thread
 from .sites import cabinet_site_url
 from .time import utcnow
 
+REVIEW_PAGE_SIZE = 100
+
 router = APIRouter(prefix="/api/v1/projects/{project_id}/reviews")
 
 
@@ -87,11 +89,11 @@ def reviews(
             SiteReview.id.desc(),
         )
         .offset(offset)
-        .limit(101)
+        .limit(REVIEW_PAGE_SIZE + 1)
     ).all()
     return {
-        "items": [review_json(request, review, site) for review, site in rows[:100]],
-        "nextOffset": offset + 100 if len(rows) > 100 else None,
+        "items": [review_json(request, review, site) for review, site in rows[:REVIEW_PAGE_SIZE]],
+        "nextOffset": offset + REVIEW_PAGE_SIZE if len(rows) > REVIEW_PAGE_SIZE else None,
     }
 
 

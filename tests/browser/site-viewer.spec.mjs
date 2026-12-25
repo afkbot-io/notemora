@@ -8,6 +8,39 @@ const pagePath = `/sites/${siteId}/guide?mode=demo#intro`;
 const frameUrl = `${origin}/guide?mode=demo&__notemora_view=fixture#intro`;
 const siteCors = { "access-control-allow-origin": "null" };
 
+/** Проверяет открытие версии по тому же маршруту и с тем же CSRF, что и кабинет. */
+async function openSandbox(route, { denied, routed, withVersions }) {
+  expect(route.request().method()).toBe("POST");
+  expect(await route.request().headerValue("x-csrf-token")).toBe(
+    "fixture-csrf",
+  );
+  const { target, version = 2 } = route.request().postDataJSON();
+  expect(route.request().postDataJSON()).toMatchObject({ siteId });
+  if (!routed) expect(target).toBe("/guide?mode=demo#intro");
+  const view = new URL(target, origin);
+  view.searchParams.set("__notemora_view", "fixture");
+  if (withVersions) view.searchParams.set("fixtureVersion", version);
+  return route.fulfill(
+    denied
+      ? { status: 404, json: { detail: "Проект недоступен" } }
+      : {
+          json: {
+            name: "Сайт проекта",
+            url: routed ? view.href : frameUrl,
+            ...(withVersions && {
+              version,
+              latestVersion: 2,
+              projectId: "demo",
+              versions: [
+                { version: 2, publishedAt: "2026-12-11T13:00:00Z" },
+                { version: 1, publishedAt: "2026-12-10T13:00:00Z" },
+              ],
+            }),
+          },
+        },
+  );
+}
+
 async function mockSite(
   context,
   denied = false,
@@ -16,6 +49,61 @@ async function mockSite(
   withVersions = false,
 ) {
   let savedThread = initialThread;
+  function discussionRequest(route, path) {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({
+        status: 204,
+        headers: {
+          ...siteCors,
+          "access-control-allow-methods": "GET, POST",
+          "access-control-allow-headers": "authorization, content-type",
+        },
+      });
+    if (path.includes("/threads/") && path.endsWith("/" + savedThread?.id))
+      return route.fulfill({ headers: siteCors, json: savedThread });
+    if (path.endsWith("/attachments"))
+      return route.fulfill({
+        status: 201,
+        headers: siteCors,
+        json: {
+          id: "fixture-attachment",
+          width: 300,
+          height: 100,
+          size: 200,
+          contentType: "image/webp",
+          context: {},
+        },
+      });
+    if (route.request().method() === "POST") {
+      const { anchor, body, context } = route.request().postDataJSON();
+      savedThread = {
+        id: "aaaaaaaa-2222-4333-8444-555555555555",
+        anchor,
+        context,
+        comments: [
+          {
+            id: "fixture-comment",
+            body,
+            author: { id: "fixture", name: "Участник" },
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 86400000).toISOString(),
+            canDelete: true,
+            captureState: "none",
+            attachments: [],
+          },
+        ],
+      };
+      return route.fulfill({
+        status: 201,
+        headers: siteCors,
+        json: savedThread,
+      });
+    }
+    return route.fulfill({
+      headers: siteCors,
+      json: { threads: savedThread ? [savedThread] : [], nextCursor: null },
+    });
+  }
   await context.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -34,35 +122,7 @@ async function mockSite(
         },
       });
     if (path === "/api/site-access/sandbox") {
-      expect(route.request().method()).toBe("POST");
-      expect(await route.request().headerValue("x-csrf-token")).toBe(
-        "fixture-csrf",
-      );
-      const { target, version = 2 } = route.request().postDataJSON();
-      expect(route.request().postDataJSON()).toMatchObject({ siteId });
-      if (!routed) expect(target).toBe("/guide?mode=demo#intro");
-      const view = new URL(target, origin);
-      view.searchParams.set("__notemora_view", "fixture");
-      if (withVersions) view.searchParams.set("fixtureVersion", version);
-      return route.fulfill(
-        denied
-          ? { status: 404, json: { detail: "Проект недоступен" } }
-          : {
-              json: {
-                name: "Сайт проекта",
-                url: routed ? view.href : frameUrl,
-                ...(withVersions && {
-                  version,
-                  latestVersion: 2,
-                  projectId: "demo",
-                  versions: [
-                    { version: 2, publishedAt: "2026-12-11T13:00:00Z" },
-                    { version: 1, publishedAt: "2026-12-10T13:00:00Z" },
-                  ],
-                }),
-              },
-            },
-      );
+      return openSandbox(route, { denied, routed, withVersions });
     }
     if (path === "/capture.html")
       return route.fulfill({
@@ -146,59 +206,7 @@ async function mockSite(
       path.endsWith("/attachments") ||
       path.includes("/threads/")
     ) {
-      if (route.request().method() === "OPTIONS")
-        return route.fulfill({
-          status: 204,
-          headers: {
-            ...siteCors,
-            "access-control-allow-methods": "GET, POST",
-            "access-control-allow-headers": "authorization, content-type",
-          },
-        });
-      if (path.includes("/threads/") && path.endsWith("/" + savedThread?.id))
-        return route.fulfill({ headers: siteCors, json: savedThread });
-      if (path.endsWith("/attachments"))
-        return route.fulfill({
-          status: 201,
-          headers: siteCors,
-          json: {
-            id: "fixture-attachment",
-            width: 300,
-            height: 100,
-            size: 200,
-            contentType: "image/webp",
-            context: {},
-          },
-        });
-      if (route.request().method() === "POST") {
-        const { anchor, body, context } = route.request().postDataJSON();
-        savedThread = {
-          id: "aaaaaaaa-2222-4333-8444-555555555555",
-          anchor,
-          context,
-          comments: [
-            {
-              id: "fixture-comment",
-              body,
-              author: { id: "fixture", name: "Участник" },
-              createdAt: new Date().toISOString(),
-              expiresAt: new Date(Date.now() + 86400000).toISOString(),
-              canDelete: true,
-              captureState: "none",
-              attachments: [],
-            },
-          ],
-        };
-        return route.fulfill({
-          status: 201,
-          headers: siteCors,
-          json: savedThread,
-        });
-      }
-      return route.fulfill({
-        headers: siteCors,
-        json: { threads: savedThread ? [savedThread] : [], nextCursor: null },
-      });
+      return discussionRequest(route, path);
     }
     const asset = path.startsWith("/assets/") ? path.slice(1) : "index.html";
     return route.fulfill({
@@ -624,36 +632,214 @@ test("сравнение двух сборок на одном маршруте 
         .frameLocator('iframe[title="Версия ' + n + '"]')
         .locator("[data-review-widget]"),
     ).toHaveAttribute("data-theme", "dark");
+  for (const n of [1, 2]) {
+    await page
+      .frameLocator('iframe[title="Версия ' + n + '"]')
+      .locator("body")
+      .evaluate((body, n) => {
+        body.querySelector("h1").textContent = "Прототип";
+        body.insertAdjacentHTML(
+          "beforeend",
+          '<div style="height:1800px"></div><section style="font:22px system-ui;padding:40px;background:#f4f6fb;height:560px"><h2>Запись на приём</h2><p>Понедельник, 14 декабря</p><p style="font-size:36px;font-weight:bold">' +
+            (n === 1 ? "10:30" : "11:45") +
+            '</p><button style="font:inherit;border:none;border-radius:12px;padding:12px 24px;color:white;background:' +
+            (n === 1 ? "#3451cd" : "#157f70") +
+            '">Записаться</button></section>',
+        );
+        window.scrollTo(0, n * 250);
+      }, n);
+  }
   await page.getByRole("button", { name: "Различия" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const canvas = page.getByLabel("Подсветка изменений");
+  await expect(canvas).toBeVisible({ timeout: 14000 });
+  expect(await canvas.evaluate((el) => el.height)).toBeGreaterThan(1800);
+  await page.getByRole("button", { name: "Следующее изменение" }).click();
+  await expect
+    .poll(() => canvas.evaluate((el) => el.getBoundingClientRect().top))
+    .toBeLessThan(-500);
+  if (
+    process.env.NOTEMORA_SCREENSHOTS &&
+    context.browser()?.browserType().name() === "chromium"
+  )
+    await page.screenshot({
+      path: process.env.NOTEMORA_SCREENSHOTS + "/highlight.png",
+    });
+  await page.getByRole("button", { name: "Наложение" }).click();
+  await page.getByRole("slider").press("ArrowRight");
+  await expect(page.getByRole("slider")).toHaveValue("51");
+  await page.getByText(/^Файлы/).click();
   await expect(page.getByText("index.html", { exact: true })).toBeVisible();
-  await expect(page.getByRole("dialog").locator("canvas")).toBeVisible({
-    timeout: 11000,
-  });
-  await expect(page.getByText(/Красным отмечены/)).toBeVisible();
+  await page.getByText(/^Файлы/).click();
   for (const width of [1366, 320]) {
     await page.setViewportSize({ width, height: width === 320 ? 480 : 820 });
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+    const viewer = page.locator(".comparing");
+    expect(await viewer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
       0,
     );
     if (
       process.env.NOTEMORA_SCREENSHOTS &&
-      page.context().browser()?.browserType().name() === "chromium"
+      context.browser()?.browserType().name() === "chromium"
     )
-      await dialog.screenshot({
-        path:
-          process.env.NOTEMORA_SCREENSHOTS + "/dialogs/35-" + width + ".png",
+      await page.screenshot({
+        path: process.env.NOTEMORA_SCREENSHOTS + "/diff-" + width + ".png",
       });
   }
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "Закрыть" })
-    .click();
+  await page.getByRole("button", { name: "Обновить снимки" }).click();
+  await expect(page.getByRole("slider")).toBeVisible({ timeout: 14000 });
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.getByRole("button", { name: "Рядом" }).click();
   await page.setViewportSize({ width: 390, height: 850 });
   await page.getByRole("button", { name: "Показать версию 1" }).click();
   await expect(page.locator('iframe[title="Версия 1"]')).toBeVisible();
   await expect(page.locator('iframe[title="Версия 2"]')).toBeHidden();
   await page.getByRole("button", { name: "Закрыть сравнение" }).click();
   await expect(page.locator("iframe")).toHaveCount(1);
+});
+
+test("сравнение двух страниц разной высоты, приватные данные и повторный снимок", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.route(
+    origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+    (route) =>
+      route.fulfill({
+        json: { added: ["page.html"], changed: [], removed: [], unchanged: 0 },
+      }),
+  );
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  const body = (n) =>
+    page.frameLocator('iframe[title="Версия ' + n + '"]').locator("body");
+  for (const n of [1, 2]) {
+    await expect(body(n).locator("h1")).toHaveText("Сборка " + n);
+    await body(n).evaluate((el, n) => {
+      el.querySelector("h1").textContent = "Обзор";
+      el.insertAdjacentHTML(
+        "beforeend",
+        '<div data-review-private style="position:absolute;top:0;width:100%;height:100px;background:' +
+          (n === 1 ? "red" : "blue") +
+          '"></div><div id="tail" style="height:' +
+          (n === 1 ? 4000 : 5500) +
+          'px"></div>',
+      );
+    }, n);
+  }
+  await page.getByRole("button", { name: "Различия" }).click();
+  const canvas = page.getByLabel("Подсветка изменений");
+  await expect(canvas).toBeVisible({ timeout: 14000 });
+  expect(
+    await canvas.evaluate((el) => el.width * el.height),
+  ).toBeLessThanOrEqual(4000000);
+  await page.getByRole("button", { name: "Следующее изменение" }).click();
+  await expect
+    .poll(() => canvas.evaluate((el) => el.getBoundingClientRect().top))
+    .toBeLessThan(-2000);
+  await body(2).evaluate(
+    (el) => (el.querySelector("#tail").style.height = "4000px"),
+  );
+  await page.getByRole("button", { name: "Обновить снимки" }).click();
+  await expect(page.getByText("Различий нет", { exact: true })).toBeVisible({
+    timeout: 14000,
+  });
+  await body(2).evaluate(
+    (el) => (el.querySelector("#tail").style.height = "35000px"),
+  );
+  await page.getByRole("button", { name: "Обновить снимки" }).click();
+  await expect(page.getByRole("alert")).toContainText("Размеры страниц");
+  await page.getByText(/^Файлы/).click();
+  await expect(page.getByText("page.html", { exact: true })).toBeVisible();
+});
+
+test.describe("сенсорный просмотр", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("мобильные различия открываются напрямую и из моей работы", async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
+    await mockSite(context, false, true, undefined, true);
+    const targets = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api/site-access/sandbox"))
+        targets.push(r.postDataJSON().target);
+    });
+    await page.route(
+      origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+      (r) =>
+        r.fulfill({
+          json: {
+            added: [],
+            removed: [],
+            changed: ["index.html"],
+            unchanged: 0,
+          },
+        }),
+    );
+    await page.goto(origin + pagePath);
+    const direct = page.getByRole("button", { name: "Различия с v1" });
+    await expect(direct).toBeVisible();
+    const bar = page.locator(".published-site-version");
+    const frame = page.locator("iframe.primary-view");
+    await expect(
+      page
+        .frameLocator("iframe.primary-view")
+        .getByRole("heading", { level: 1 }),
+    ).toBeVisible();
+    expect(
+      (await bar.boundingBox()).y + (await bar.boundingBox()).height,
+    ).toBeLessThanOrEqual((await frame.boundingBox()).y);
+    if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+      await page.screenshot({
+        path: process.env.NOTEMORA_SCREENSHOTS + "/viewer-320.png",
+      });
+    await direct.tap();
+    const snapshot = page.getByLabel("Подсветка изменений");
+    await expect(snapshot).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("button", { name: "Рядом" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Следующее изменение" }),
+    ).toHaveCount(0);
+    for (const [width, height] of [
+      [320, 480],
+      [390, 844],
+      [740, 320],
+      [820, 1180],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await expect
+        .poll(() => snapshot.evaluate((el) => el.width))
+        .toBe(Math.max(width, 508));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(width);
+      expect(
+        await page.locator(".diff-scroll").evaluate((el) => el.clientHeight),
+      ).toBeGreaterThan(120);
+      if (process.env.NOTEMORA_SCREENSHOTS && browserName === "chromium")
+        await page.screenshot({
+          path: process.env.NOTEMORA_SCREENSHOTS + "/mobile-" + width + ".png",
+        });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Наложение" }).tap();
+    await expect(page.getByRole("slider")).toBeVisible();
+    await page.getByRole("button", { name: /Файлы/ }).tap();
+    await expect(page.getByText("index.html", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Закрыть сравнение" }).click();
+    await expect(direct).toBeFocused();
+    await page.goto(
+      origin +
+        pagePath.replace(
+          "#intro",
+          "&__notemora_version=2&__notemora_diff=previous#intro",
+        ),
+    );
+    await expect(snapshot).toBeVisible({ timeout: 15000 });
+    expect(targets.length).toBeGreaterThanOrEqual(4);
+    expect(targets.every((t) => t === "/guide?mode=demo#intro")).toBeTruthy();
+  });
 });

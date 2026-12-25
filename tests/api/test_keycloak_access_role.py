@@ -67,6 +67,14 @@ def test_identity_provider_contract(monkeypatch):
     assert login("fixture") == "member"
     with pytest.raises(ValueError, match="не соответствует"):
         login("other")
+    claims["aud"] = ["cabinet", "other"]
+    with pytest.raises(ValueError, match="не соответствует"):
+        login("fixture")
+    claims["azp"] = "other"
+    with pytest.raises(ValueError, match="не соответствует"):
+        login("fixture")
+    claims["azp"] = "cabinet"
+    assert login("fixture") == "member"
     claims["service_roles"] = []
     with pytest.raises(keycloak.ServiceAccessDenied):
         login("fixture")

@@ -170,6 +170,13 @@ def subject_for_code(
         leeway=30,
         options={"require": ["iss", "sub", "aud", "exp", "iat", "nonce"]},
     )
+    return _verified_subject(claims, nonce, client_id, access_role)
+
+
+def _verified_subject(
+    claims: dict[str, object], nonce: str, client_id: str, access_role: str
+) -> str:
+    """Сверяет данные уже проверенного ID-токена с исходной попыткой входа и ролью."""
     actual_nonce, subject, audience = claims["nonce"], claims["sub"], claims["aud"]
     if (
         not isinstance(actual_nonce, str)

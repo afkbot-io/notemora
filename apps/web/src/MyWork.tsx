@@ -1,10 +1,18 @@
-import { useEffect, useState } from "react";
+import {
+  OffsetNavigation,
+  useOffsetHistory,
+  nextOffsetSchema,
+} from "./OffsetNavigation";
+import { Icon } from "./Icon";
+import { previousLink } from "./site-version";
+import { useCollection } from "./useCollection";
+import { useState } from "react";
 import { z } from "zod/mini";
 import { date, message, request } from "./api";
 import { Empty, Notice } from "./ui";
 
 const schema = z.object({
-  nextOffset: z.nullable(z.number()),
+  nextOffset: nextOffsetSchema,
   items: z.array(
     z.object({
       threadId: z.string(),
@@ -13,6 +21,8 @@ const schema = z.object({
       projectId: z.string(),
       projectName: z.string(),
       siteName: z.nullable(z.string()),
+      comparisonSiteId: z.nullish(z.uuid()),
+      sitePath: z.nullish(z.string()),
       siteVersion: z.nullable(z.number()),
       assigned: z.boolean(),
       owned: z.boolean(),
@@ -39,53 +49,37 @@ export default function MyWork({ projectId }: { projectId: string }) {
   );
   const [search, setSearch] = useState("");
   const [all, setAll] = useState(true);
-  const [offset, setOffset] = useState(0);
-  const [revision, setRevision] = useState(0);
-  const [data, setData] = useState<z.infer<typeof schema>>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    const query = new URLSearchParams({ category, offset: String(offset) });
-    if (!all && projectId) query.set("projectId", projectId);
-    if (search.trim()) query.set("search", search.trim());
-    setError("");
-    setData(undefined);
-    const timer = setTimeout(
-      () => {
-        void request("/notifications/work?" + query, schema, {
-          signal: controller.signal,
-        })
-          .then((result) => {
-            if (!controller.signal.aborted) setData(result);
-          })
-          .catch((reason) => {
-            if (!controller.signal.aborted) setError(message(reason));
-          });
-      },
-      search ? 200 : 0,
-    );
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [search, category, all, offset, projectId, revision]);
-  useEffect(() => {
-    function refresh() {
-      if (!document.hidden) setRevision((value) => value + 1);
-    }
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, []);
+  const pages = useOffsetHistory();
+  const { offset } = pages;
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const query = new URLSearchParams({ category, offset: String(offset) });
+  if (!all && projectId) query.set("projectId", projectId);
+  if (search.trim()) query.set("search", search.trim());
+  const path = "/notifications/work?" + query;
+  const work = useCollection(path, schema, {
+    onFocus: true,
+    delay: search.trim() ? 200 : 0,
+  });
+  const data = work.data;
+  const [failure, setFailure] = useState<{ path: string; detail: string }>();
+  const error = work.error ?? (failure?.path === path ? failure.detail : "");
   async function mark(thread: string) {
+    if (pending.has(thread)) return;
+    setFailure(undefined);
+    setPending((previous) => new Set(previous).add(thread));
     try {
       await request("/notifications/work/" + thread + "/read", z.undefined(), {
         method: "POST",
       });
+      if (!work.isCurrent()) {
+        work.reload();
+        return;
+      }
       if (category === "unread") {
-        setOffset(0);
-        setRevision((value) => value + 1);
+        pages.reset();
+        work.reload();
       } else
-        setData(
+        work.update(
           (old) =>
             old && {
               ...old,
@@ -95,9 +89,16 @@ export default function MyWork({ projectId }: { projectId: string }) {
             },
         );
     } catch (reason) {
-      setError(message(reason));
+      if (work.isCurrent()) setFailure({ path, detail: message(reason) });
+    } finally {
+      setPending((previous) => {
+        const next = new Set(previous);
+        next.delete(thread);
+        return next;
+      });
     }
   }
+  const nextOffset = data?.nextOffset ?? null;
   return (
     <>
       <div className="filters work-filters">
@@ -109,7 +110,7 @@ export default function MyWork({ projectId }: { projectId: string }) {
           value={search}
           onChange={(event) => {
             setSearch(event.target.value);
-            setOffset(0);
+            pages.reset();
           }}
         />
         <select
@@ -117,7 +118,7 @@ export default function MyWork({ projectId }: { projectId: string }) {
           value={all ? "all" : "project"}
           onChange={(event) => {
             setAll(event.target.value === "all");
-            setOffset(0);
+            pages.reset();
           }}
         >
           <option value="all">Все проекты</option>
@@ -128,7 +129,7 @@ export default function MyWork({ projectId }: { projectId: string }) {
           value={category}
           onChange={(event) => {
             setCategory(event.target.value);
-            setOffset(0);
+            pages.reset();
           }}
         >
           {categories.map(([id, label]) => (
@@ -137,12 +138,24 @@ export default function MyWork({ projectId }: { projectId: string }) {
             </option>
           ))}
         </select>
-        <button onClick={() => setRevision((value) => value + 1)}>
-          Обновить
+        <button
+          aria-label="Обновить"
+          title="Обновить"
+          onClick={() => {
+            setFailure(undefined);
+            work.reload();
+          }}
+        >
+          <Icon name="refresh" />
+          <span>Обновить</span>
         </button>
       </div>
       {error && <Notice>{error}</Notice>}
-      {!data && !error && <p role="status">Загрузка…</p>}
+      {!data && !error && (
+        <p className="busy" role="status">
+          Загрузка…
+        </p>
+      )}
       {data?.items.length === 0 && (
         <Empty
           title={
@@ -159,6 +172,14 @@ export default function MyWork({ projectId }: { projectId: string }) {
           project: item.projectId,
           thread: item.threadId,
         });
+        const diff =
+          item.comparisonSiteId && item.siteVersion && item.siteVersion > 1
+            ? previousLink(
+                item.comparisonSiteId,
+                item.sitePath ?? "/",
+                item.siteVersion,
+              )
+            : "";
         if (item.reviewId) query.set("review", item.reviewId);
         return (
           <article className="work-row" key={item.threadId}>
@@ -175,6 +196,11 @@ export default function MyWork({ projectId }: { projectId: string }) {
               </small>
               <a href={"/?" + query}>{item.title}</a>
               <div>{item.preview}</div>
+              {diff && item.siteVersion && (
+                <a className="work-diff" href={diff}>
+                  Различия с v{item.siteVersion - 1}
+                </a>
+              )}
               <span>
                 {[
                   item.owned && "Мой сайт",
@@ -189,7 +215,10 @@ export default function MyWork({ projectId }: { projectId: string }) {
             {item.unread > 0 && (
               <div className="inline-actions">
                 <strong>Новых: {item.unread}</strong>
-                <button onClick={() => void mark(item.threadId)}>
+                <button
+                  disabled={pending.has(item.threadId)}
+                  onClick={() => void mark(item.threadId)}
+                >
                   Прочитано
                 </button>
               </div>
@@ -198,12 +227,7 @@ export default function MyWork({ projectId }: { projectId: string }) {
         );
       })}
       <div className="inline-actions">
-        {offset > 0 && (
-          <button onClick={() => setOffset(offset - 50)}>Назад</button>
-        )}
-        {data?.nextOffset != null && (
-          <button onClick={() => setOffset(data.nextOffset ?? 0)}>Далее</button>
-        )}
+        <OffsetNavigation pages={pages} next={nextOffset} />
       </div>
     </>
   );

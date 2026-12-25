@@ -196,6 +196,7 @@ export function Projects({
             {error && <Notice>{error}</Notice>}
             <button
               className={task === "remove" ? "danger full" : "primary full"}
+              aria-busy={busy}
               disabled={busy}
             >
               {task === "remove" ? "Удалить проект" : "Сохранить проект"}

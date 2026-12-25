@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod/mini";
 import { message, request } from "./api";
-import { SITE_VERSION_PARAM, splitSiteTarget } from "./site-version";
+import {
+  DIFF_PARAM,
+  SITE_VERSION_PARAM,
+  splitSiteTarget,
+} from "./site-version";
 import { VersionDiff } from "./VersionDiff";
+import { Icon } from "./Icon";
 import { Notice } from "./ui";
 
 /** Передаёт только цветовую тему из кабинета в изолированный виджет. */
@@ -40,6 +45,27 @@ type Access =
   | { kind: "error"; detail: string }
   | { kind: "open"; view: z.infer<typeof openSchema> };
 
+type View = z.infer<typeof openSchema>;
+function previousVersion(view: View) {
+  const version = view.version;
+  if (!version || !view.projectId) return;
+  return view.versions.find((row) => row.version === version - 1)?.version;
+}
+
+/** На узких экранах показываем один снимок с подсветкой вместо двух панелей. */
+function useCompactViewer() {
+  const [compact, setCompact] = useState(
+    () => matchMedia("(max-width: 760px)").matches,
+  );
+  useEffect(() => {
+    const media = matchMedia("(max-width: 760px)");
+    const change = () => setCompact(media.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
+  return compact;
+}
+
 export function SiteViewer({
   siteId,
   target,
@@ -56,6 +82,8 @@ export function SiteViewer({
   const currentTarget = useRef(initial.current.target);
   const pinnedVersion = useRef(initial.current.version);
   const compareButton = useRef<HTMLButtonElement>(null);
+  const compact = useCompactViewer();
+  const openPrevious = useRef(initial.current.previous);
   const [diff, setDiff] = useState(false);
   const [compare, setCompare] = useState<{ version: number; target: string }>();
   const [showOther, setShowOther] = useState(false);
@@ -80,6 +108,17 @@ export function SiteViewer({
           throw new Error("Сайт находится на другом домене.");
         setReady(false);
         setDelayed(false);
+        if (openPrevious.current) {
+          openPrevious.current = false;
+          const previous = previousVersion(view);
+          if (previous) {
+            setCompare({
+              version: previous,
+              target: comparisonTarget(currentTarget.current),
+            });
+            setDiff(true);
+          }
+        }
         setAccess({ kind: "open", view });
       })
       .catch((error) => {
@@ -120,6 +159,7 @@ export function SiteViewer({
           return (
             key !== "__notemora_view" &&
             key !== "__notemora_thread" &&
+            key !== DIFF_PARAM &&
             key !== SITE_VERSION_PARAM
           );
         })
@@ -183,12 +223,14 @@ export function SiteViewer({
       </main>
     );
 
+  const previous = previousVersion(access.view);
+  const mobileDiff = compact && diff;
   return (
     <main
       className={
         compare
           ? "published-site-viewer comparing " +
-            (showOther ? "show-other" : "show-primary")
+            (diff ? "show-diff" : showOther ? "show-other" : "show-primary")
           : "published-site-viewer"
       }
     >
@@ -211,97 +253,121 @@ export function SiteViewer({
               </option>
             ))}
           </select>
-          {access.view.versions.length > 1 && (
+          {(compact ? !!previous : access.view.versions.length > 1) && (
             <button
               ref={compareButton}
-              aria-label="Сравнить версии"
-              title="Сравнить версии"
+              aria-label={
+                compact ? "Различия с v" + previous : "Сравнить версии"
+              }
               disabled={switching}
               onClick={() => {
-                const other = access.view.versions.find(
-                  (item) => item.version !== access.view.version,
-                );
+                const other =
+                  previous ??
+                  access.view.versions.find(
+                    (row) => row.version !== access.view.version,
+                  )?.version;
                 if (!other) return;
                 setShowOther(false);
+                setDiff(compact);
                 setCompare({
-                  version: other.version,
+                  version: other,
                   target: comparisonTarget(currentTarget.current),
                 });
               }}
             >
-              <span aria-hidden="true">◫</span>
-              <span className="compare-label"> Сравнить</span>
+              {compact ? "Различия с v" + previous : "Сравнить"}
             </button>
           )}
         </div>
       )}
       {compare && (
         <header className="compare-controls">
-          <select
-            autoFocus
-            aria-label="Сравнить с версией"
-            value={compare.version}
-            onChange={(event) => {
-              setCompare({
-                version: Number(event.target.value),
-                target: comparisonTarget(currentTarget.current),
-              });
-              setShowOther(true);
-            }}
-          >
-            {access.view.versions
-              .filter((row) => row.version !== access.view.version)
-              .map((row) => (
-                <option key={row.version} value={row.version}>
-                  Версия {row.version} ·{" "}
-                  {new Date(row.publishedAt).toLocaleDateString("ru-RU")}
-                </option>
-              ))}
-          </select>
-          <button
-            className="compare-mobile"
-            aria-label={"Показать версию " + compare.version}
-            aria-pressed={showOther}
-            onClick={() => setShowOther(true)}
-          >
-            v{compare.version}
-          </button>
-          <button
-            className="compare-mobile"
-            aria-label={"Показать версию " + access.view.version}
-            aria-pressed={!showOther}
-            onClick={() => setShowOther(false)}
-          >
-            v{access.view.version}
-          </button>
-          <button
-            title="Открыть маршрут основной версии во второй панели"
-            onClick={() => {
-              setCompare({
-                ...compare,
-                target: comparisonTarget(currentTarget.current),
-              });
-              setShowOther(true);
-            }}
-          >
-            Повторить маршрут
-          </button>
-          {access.view.projectId && (
-            <button className="primary" onClick={() => setDiff(true)}>
-              Различия
-            </button>
+          {mobileDiff ? (
+            <strong>
+              Различия · v{compare.version} → v{access.view.version}
+            </strong>
+          ) : (
+            <>
+              <select
+                autoFocus
+                aria-label="Сравнить с версией"
+                value={compare.version}
+                onChange={(event) => {
+                  setDiff(false);
+                  setCompare({
+                    version: Number(event.target.value),
+                    target: comparisonTarget(currentTarget.current),
+                  });
+                  setShowOther(true);
+                }}
+              >
+                {access.view.versions
+                  .filter((row) => row.version !== access.view.version)
+                  .map((row) => (
+                    <option key={row.version} value={row.version}>
+                      {diff
+                        ? "v" + row.version
+                        : "Версия " +
+                          row.version +
+                          " · " +
+                          new Date(row.publishedAt).toLocaleDateString("ru-RU")}
+                    </option>
+                  ))}
+              </select>
+              <button
+                className="compare-mobile"
+                aria-label={"Показать версию " + compare.version}
+                aria-pressed={showOther}
+                onClick={() => setShowOther(true)}
+              >
+                v{compare.version}
+              </button>
+              <button
+                className="compare-mobile"
+                aria-label={"Показать версию " + access.view.version}
+                aria-pressed={!showOther}
+                onClick={() => setShowOther(false)}
+              >
+                v{access.view.version}
+              </button>
+              <button
+                className="repeat-route"
+                title="Открыть маршрут основной версии во второй панели"
+                onClick={() => {
+                  setCompare({
+                    ...compare,
+                    target: comparisonTarget(currentTarget.current),
+                  });
+                  setShowOther(true);
+                }}
+              >
+                Повторить маршрут
+              </button>
+              {access.view.projectId && (
+                <div className="view-switch">
+                  <button aria-pressed={!diff} onClick={() => setDiff(false)}>
+                    {compact ? "Версии" : "Рядом"}
+                  </button>
+                  <button aria-pressed={diff} onClick={() => setDiff(true)}>
+                    Различия
+                  </button>
+                </div>
+              )}
+              <strong className="compare-label">
+                Основная · версия {access.view.version}
+              </strong>
+            </>
           )}
-          <strong className="compare-label">
-            Основная · версия {access.view.version}
-          </strong>
           <button
+            autoFocus={mobileDiff}
             aria-label="Закрыть сравнение"
             onClick={() => {
+              setDiff(false);
               setCompare(undefined);
               requestAnimationFrame(() => compareButton.current?.focus());
             }}
           >
-            Закрыть
+            <Icon name="close" />
           </button>
         </header>
       )}
@@ -311,7 +377,7 @@ export function SiteViewer({
           project={access.view.projectId}
           before={compare.version}
           after={access.view.version}
-          close={() => setDiff(false)}
+          key={"diff-" + compare.version}
         />
       )}
       {compare && (
@@ -322,7 +388,12 @@ export function SiteViewer({
         />
       )}
       {(!ready || switching) && (
-        <div className="published-site-status" role="status">
+        <div
+          className={
+            delayed ? "published-site-status" : "published-site-status busy"
+          }
+          role="status"
+        >
           {delayed ? (
             <>
               <span>Сайт не загрузился.</span>{" "}
@@ -397,7 +468,9 @@ function ComparisonPane({
           <button onClick={() => setAttempt(attempt + 1)}>Повторить</button>
         </div>
       ) : !view ? (
-        <p role="status">Открываем версию…</p>
+        <p className="busy" role="status">
+          Открываем версию…
+        </p>
       ) : (
         <>
           {view.target === "/" && comparison.target !== "/" && (

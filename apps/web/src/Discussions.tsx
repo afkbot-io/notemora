@@ -1,3 +1,8 @@
+import {
+  loadThreadPages,
+  includeLinkedThread,
+  mergeThreads,
+} from "./thread-pages";
 import { DiscussionFilters } from "./DiscussionFilters";
 import { useDiscussionFilters } from "./useDiscussionFilters";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,10 +20,27 @@ import {
 } from "./api";
 import type { CommentMark, Project, ProjectMember, Site, Thread } from "./api";
 import { SiteReviews } from "./SiteReviews";
-import { compareThreadActivity, sourceLink } from "./thread-links";
 import { Screenshot } from "./Screenshot";
-import { sourceName, ThreadGroups } from "./ThreadGroups";
+import { ThreadHeader } from "./ThreadHeader";
+import { ThreadGroups } from "./ThreadGroups";
 import { Empty, Notice } from "./ui";
+
+function groupReplies(comments: Thread["comments"]) {
+  const commentIds = new Set(comments.map((comment) => comment.id));
+  const replies = new Map<string, typeof comments>();
+  for (const comment of comments) {
+    if (comment.parentCommentId && commentIds.has(comment.parentCommentId)) {
+      const group = replies.get(comment.parentCommentId) ?? [];
+      group.push(comment);
+      replies.set(comment.parentCommentId, group);
+    }
+  }
+  return comments.flatMap((comment) =>
+    comment.parentCommentId && commentIds.has(comment.parentCommentId)
+      ? []
+      : [comment, ...(replies.get(comment.id) ?? [])],
+  );
+}
 
 export function Discussions({
   project,
@@ -74,6 +96,7 @@ export function Discussions({
       string,
       {
         body: string;
+        fileKey: string;
         mentionId?: string;
         file: File | null;
         requestId: string;
@@ -161,9 +184,6 @@ export function Discussions({
   }, [actualId, needsSites]);
   const sitesById = new Map(siteRows.map((site) => [site.id, site]));
   const thread = threads.find((value) => value.id === selected);
-  const linkedSite = thread?.context.siteId
-    ? sitesById.get(thread.context.siteId)
-    : undefined;
   const comments = thread?.comments ?? [];
   const replyTo = comments.find((comment) => comment.id === replyTarget);
   const key = `${actualId}:${selected}:${replyTo?.id ?? ""}`;
@@ -171,6 +191,7 @@ export function Discussions({
   if (!current) {
     current = {
       body: "",
+      fileKey: crypto.randomUUID(),
       file: null,
       requestId: crypto.randomUUID(),
       prepared: null,
@@ -192,68 +213,47 @@ export function Discussions({
     intent.prepared = null;
     renderDraft((value) => value + 1);
   }
-  const latestRequest = useRef(0);
+  const activeLoad = useRef<AbortController | null>(null);
+  const cancelLoad = useCallback(() => {
+    activeLoad.current?.abort();
+    activeLoad.current = null;
+    setLoading(false);
+  }, []);
   const load = useCallback(
-    async (signal?: AbortSignal, appendCursor?: string) => {
+    async (appendCursor?: string) => {
       if (!actualId) return;
-      const sequence = ++latestRequest.current;
+      activeLoad.current?.abort();
+      const controller = new AbortController();
+      activeLoad.current = controller;
+      const { signal } = controller;
       setLoading(true);
       try {
-        let cursor: string | null = appendCursor ?? null;
-        const loaded: Thread[] = [];
-        let count = 0;
-        const wanted = appendCursor ? 1 : pagesLoaded.current;
-        do {
-          const query = new URLSearchParams({ search });
-          if (surface) query.set("surface", surface);
-          if (surface === "site" && siteId) query.set("siteId", siteId);
-          if (reviewId) query.set("reviewId", reviewId);
-          else if (archived) query.set("archived", "true");
-          if (assignee && canAssign) query.set("assignee", assignee);
-          if (status) query.set("status", status);
-          if (cursor) query.set("cursor", cursor);
-          const data = await request(
-            `/v1/projects/${actualId}/threads?${query}`,
-            z.object({
-              threads: z.array(threadSchema),
-              nextCursor: z.nullable(z.string()),
-            }),
-            { signal },
+        const { loaded, cursor, count } = await loadThreadPages(
+          {
+            actualId,
+            search,
+            surface,
+            siteId,
+            reviewId,
+            archived,
+            assignee: canAssign ? assignee : "",
+            status,
+          },
+          appendCursor ? 1 : pagesLoaded.current,
+          appendCursor,
+          signal,
+        );
+        const linkError = await includeLinkedThread(
+          loaded,
+          actualId,
+          appendCursor ? "" : initialThread.current,
+          reviewId,
+          signal,
+        );
+        if (!signal.aborted) {
+          setThreads((previous) =>
+            appendCursor ? mergeThreads(previous, loaded) : loaded,
           );
-          loaded.push(...data.threads);
-          cursor = data.nextCursor;
-          count++;
-        } while (cursor && count < wanted);
-        const deepLink = initialThread.current;
-        let linkError = "";
-        if (
-          deepLink &&
-          !appendCursor &&
-          !loaded.some((thread) => thread.id === deepLink)
-        ) {
-          try {
-            const item = await request(
-              `/v1/projects/${actualId}/threads/${deepLink}`,
-              threadSchema,
-              { signal },
-            );
-            if (!reviewId || item.reviewId === reviewId) {
-              loaded.push(item);
-              loaded.sort(compareThreadActivity);
-            }
-          } catch (error) {
-            linkError = message(error);
-          }
-        }
-        if (sequence === latestRequest.current && !signal?.aborted) {
-          setThreads((previous) => {
-            if (!appendCursor) return loaded;
-            const shown = new Set(previous.map(({ id }) => id));
-            return [
-              ...previous,
-              ...loaded.filter(({ id }) => !shown.has(id)),
-            ].sort(compareThreadActivity);
-          });
           setNextCursor(cursor);
           pagesLoaded.current = appendCursor ? pagesLoaded.current + 1 : count;
           if (!appendCursor)
@@ -265,11 +265,12 @@ export function Discussions({
           setError(linkError);
         }
       } catch (error) {
-        if (!signal?.aborted && sequence === latestRequest.current)
-          setError(message(error));
+        if (!signal.aborted) setError(message(error));
       } finally {
-        if (!signal?.aborted && sequence === latestRequest.current)
+        if (!signal.aborted) {
+          activeLoad.current = null;
           setLoading(false);
+        }
       }
     },
     [
@@ -285,18 +286,13 @@ export function Discussions({
     ],
   );
   useEffect(() => {
-    const controller = new AbortController();
-    latestRequest.current++;
     pagesLoaded.current = 1;
     setThreads([]);
     setNextCursor(null);
     setLoading(true);
-    const timer = window.setTimeout(
-      () => void load(controller.signal),
-      search ? 200 : 0,
-    );
+    const timer = window.setTimeout(() => void load(), search ? 200 : 0);
     return () => {
-      controller.abort();
+      activeLoad.current?.abort();
       clearTimeout(timer);
     };
   }, [load, search]);
@@ -312,26 +308,13 @@ export function Discussions({
       window.removeEventListener("focus", refresh);
     };
   }, [load, busy, loading]);
-  const commentIds = new Set(comments.map((comment) => comment.id));
-  const replies = new Map<string, typeof comments>();
-  for (const comment of comments) {
-    if (comment.parentCommentId && commentIds.has(comment.parentCommentId)) {
-      const group = replies.get(comment.parentCommentId) ?? [];
-      group.push(comment);
-      replies.set(comment.parentCommentId, group);
-    }
-  }
-  const orderedComments = comments.flatMap((comment) =>
-    comment.parentCommentId && commentIds.has(comment.parentCommentId)
-      ? []
-      : [comment, ...(replies.get(comment.id) ?? [])],
-  );
+  const orderedComments = groupReplies(comments);
   async function reply(event: FormEvent) {
     event.preventDefault();
     if (busy || !thread || !draft.trim()) return;
     setPending("reply");
     setError("");
-    ++latestRequest.current;
+    cancelLoad();
     try {
       const attachmentIds: string[] = [];
       if (!intent.prepared && file) {
@@ -363,11 +346,8 @@ export function Discussions({
           },
         },
       );
-      intent.mentionId = undefined;
-      setDraft("");
-      setFile(null);
-      intent.requestId = crypto.randomUUID();
-      intent.prepared = null;
+      drafts.current.delete(key);
+      renderDraft((value) => value + 1);
       setReplyTarget("");
       await load();
     } catch (error) {
@@ -380,8 +360,7 @@ export function Discussions({
     if (busy) return;
     setPending("mark");
     setError("");
-    setLoading(false);
-    ++latestRequest.current;
+    cancelLoad();
     try {
       const updated = await request(
         `/v1/projects/${actualId}/comments/${id}/status`,
@@ -406,7 +385,7 @@ export function Discussions({
   }
   async function remove(id: string) {
     setPending("remove");
-    ++latestRequest.current;
+    cancelLoad();
     try {
       await request(`/v1/projects/${actualId}/comments/${id}`, z.undefined(), {
         method: "DELETE",
@@ -424,8 +403,7 @@ export function Discussions({
     if (!thread || busy) return;
     setPending("assign");
     setError("");
-    ++latestRequest.current;
-    setLoading(false);
+    cancelLoad();
     try {
       const current = await request(
         `/v1/projects/${actualId}/threads/${thread.id}/assignee`,
@@ -519,8 +497,9 @@ export function Discussions({
           {nextCursor && (
             <button
               className="load-more"
+              aria-busy={loading}
               disabled={loading || busy}
-              onClick={() => void load(undefined, nextCursor)}
+              onClick={() => void load(nextCursor)}
             >
               Загрузить ещё
             </button>
@@ -529,85 +508,22 @@ export function Discussions({
         <section className="thread-detail" aria-label="Переписка">
           {thread ? (
             <>
-              <header className="detail-header">
-                <p className="thread-location">
-                  {sourceName(thread, sitesById)} / {thread.context.pageTitle}
-                </p>
-                <h2 ref={detailTitle} tabIndex={-1}>
-                  {thread.anchor.label}
-                </h2>
-                {canAssign &&
-                !thread.reviewClosed &&
-                roster?.projectId === actualId ? (
-                  <div className="thread-assignee">
-                    <label htmlFor="thread-assignee">Ответственный</label>
-                    <select
-                      id="thread-assignee"
-                      value={thread.assignee?.id ?? ""}
-                      disabled={busy}
-                      onChange={(event) => void assign(event.target.value)}
-                    >
-                      <option value="">Без ответственного</option>
-                      {thread.assignee &&
-                        !candidates.some(
-                          ({ id }) => id === thread.assignee?.id,
-                        ) && (
-                          <option value={thread.assignee.id} disabled>
-                            {thread.assignee.name}
-                          </option>
-                        )}
-                      {candidates.map((person) => (
-                        <option key={person.id} value={person.id}>
-                          {person.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ) : (
-                  thread.assignee && (
-                    <p className="thread-location">
-                      Ответственный · {thread.assignee.name}
-                    </p>
-                  )
-                )}
-                {canAssign && rosterError && <Notice>{rosterError}</Notice>}
-                <div className="detail-meta">
-                  {thread.reviewId && thread.reviewId !== reviewId && (
-                    <button
-                      className="text-button"
-                      onClick={() => {
-                        setSurface("site");
-                        setReviewId(thread.reviewId ?? "");
-                      }}
-                    >
-                      Открыть проверку
-                    </button>
-                  )}
-                  {thread.context.build && (
-                    <span>Сборка {thread.context.build}</span>
-                  )}
-                  {thread.context.url && linkedSite?.url !== null && (
-                    <a
-                      href={sourceLink(thread)}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {thread.context.surface === "site"
-                        ? "Открыть блок"
-                        : "Открыть страницу"}
-                    </a>
-                  )}
-                  {thread.context.sitePath && (
-                    <span className="thread-route">
-                      {thread.context.sitePath}
-                    </span>
-                  )}
-                </div>
-                <details className="thread-anchor">
-                  <summary>Привязка элемента</summary>
-                  <code>{thread.anchor.selector}</code>
-                </details>
-              </header>
+              <ThreadHeader
+                thread={thread}
+                sitesById={sitesById}
+                detailTitle={detailTitle}
+                canAssign={canAssign}
+                rosterReady={roster?.projectId === actualId}
+                busy={busy}
+                assign={assign}
+                candidates={candidates}
+                rosterError={rosterError}
+                reviewId={reviewId}
+                openReview={(id) => {
+                  setSurface("site");
+                  setReviewId(id);
+                }}
+              />
               <div className="messages">
                 {orderedComments.map((comment) => (
                   <article
@@ -800,7 +716,7 @@ export function Discussions({
                     <label className="file-label">
                       Добавить снимок
                       <input
-                        key={key}
+                        key={key + ":" + intent.fileKey}
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
                         disabled={busy}
@@ -813,7 +729,11 @@ export function Discussions({
                   {!replyTo && file && (
                     <span className="small muted">{file.name}</span>
                   )}
-                  <button className="primary" disabled={busy || !draft.trim()}>
+                  <button
+                    className="primary"
+                    aria-busy={pending === "reply"}
+                    disabled={busy || !draft.trim()}
+                  >
                     {pending === "reply" ? "Отправка…" : "Отправить ответ"}
                   </button>
                 </form>

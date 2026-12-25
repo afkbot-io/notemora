@@ -76,6 +76,17 @@ def _session_identity(db: Session, raw: str, cookie: bool) -> tuple[User, Creden
     return user, credential
 
 
+def _check_widget_origin(request: Request, db: Session, credential: Credential) -> None:
+    """Различает виджет на внешнем домене и изолированный просмотр опубликованной версии."""
+    if credential.site_id is not None:
+        site = active_site(db, credential.site_id, credential.site_version)
+        if site is None or credential.origin != request.app.state.settings.web_origin:
+            raise HTTPException(401, "Сайт недоступен")
+    expected = "null" if credential.site_id is not None else credential.origin
+    if request.headers.get("Origin") != expected:
+        raise HTTPException(403, "Доступ выдан другому origin")
+
+
 def _check_request_access(
     request: Request, db: Session, credential: Credential, cookie: bool
 ) -> None:
@@ -90,13 +101,7 @@ def _check_request_access(
         if parent is None or parent.revoked or parent.expires_at <= utcnow():
             raise HTTPException(401, "Основная сессия завершена")
     if credential.kind == "widget":
-        if credential.site_id is not None:
-            site = active_site(db, credential.site_id, credential.site_version)
-            if site is None or credential.origin != request.app.state.settings.web_origin:
-                raise HTTPException(401, "Сайт недоступен")
-        expected = "null" if credential.site_id is not None else credential.origin
-        if request.headers.get("Origin") != expected:
-            raise HTTPException(403, "Доступ выдан другому origin")
+        _check_widget_origin(request, db, credential)
     if request.headers.get("Origin") == "null" and (
         credential.kind != "widget"
         or credential.site_id is None

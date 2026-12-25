@@ -972,7 +972,7 @@ test("обсуждения разных сайтов сохраняют общи
     (route) =>
       route.fulfill({
         json: new URL(route.request().url()).searchParams.has("cursor")
-          ? { threads: [older, linked], nextCursor: null }
+          ? { threads: [threads[2], older, linked], nextCursor: null }
           : { threads, nextCursor: "third" },
       }),
   );
@@ -987,6 +987,15 @@ test("обсуждения разных сайтов сохраняют общи
   await page.getByRole("button", { name: "Загрузить ещё" }).click();
   await expect(list.locator(".thread-row strong")).toHaveText([
     "Свежее сообщение",
+    "Среднее сообщение",
+    "Старое сообщение",
+    "Сообщение со второй страницы",
+    "Обсуждение по ссылке",
+  ]);
+  threads[0].anchor.label = "После обновления";
+  await page.getByRole("button", { name: "Обновить", exact: true }).click();
+  await expect(list.locator(".thread-row strong")).toHaveText([
+    "После обновления",
     "Среднее сообщение",
     "Старое сообщение",
     "Сообщение со второй страницы",
@@ -1023,26 +1032,32 @@ test("Статус сообщения сохраняется при переза
   await expect(control).toHaveValue("fixed");
 });
 
+const workItem = {
+  threadId: "33333333-3333-4333-8333-333333333333",
+  projectId,
+  projectName: "Пример",
+  owned: true,
+  preview: "Нужно указать валюту",
+  assigned: true,
+  participated: true,
+  mentioned: true,
+  unread: 2,
+  title: "Цена",
+  latest: "2026-12-01T10:00:00Z",
+  reviewId: null,
+  siteName: "Корзина",
+  siteVersion: 2,
+};
+
 test("моя работа объединяет события и открывает нужное обсуждение", async ({
   page,
 }) => {
-  const threadId = "33333333-3333-4333-8333-333333333333";
   const item = {
-    threadId,
-    projectId,
-    projectName: "Пример",
-    owned: true,
-    preview: "Нужно указать валюту",
-    assigned: true,
-    participated: true,
-    mentioned: true,
-    unread: 2,
-    title: "Цена",
-    latest: "2026-12-01T10:00:00Z",
-    reviewId: null,
-    siteName: "Корзина",
-    siteVersion: 2,
+    ...workItem,
+    comparisonSiteId: projectId,
+    sitePath: "/basket?mode=demo#price",
   };
+  const threadId = item.threadId;
   await page.route(origin + "/api/notifications/work?**", (route) =>
     route.fulfill({ json: { items: [item], nextOffset: null } }),
   );
@@ -1050,7 +1065,30 @@ test("моя работа объединяет события и открыва�
     origin + "/api/notifications/work/" + threadId + "/read",
     (route) => route.fulfill({ status: 204 }),
   );
+  await page.setViewportSize({ width: 320, height: 540 });
   await page.goto(origin + "/my-work");
+  await expect(
+    page.getByRole("link", { name: "Различия с v1" }),
+  ).toHaveAttribute(
+    "href",
+    "/sites/" +
+      projectId +
+      "/basket?mode=demo&__notemora_version=2&__notemora_diff=previous#price",
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
+  const refresh = page.getByRole("button", { name: "Обновить", exact: true });
+  const search = page.getByRole("searchbox");
+  expect((await refresh.boundingBox()).y).toBe((await search.boundingBox()).y);
+  if (
+    process.env.NOTEMORA_SCREENSHOTS &&
+    page.context().browser()?.browserType().name() === "chromium"
+  )
+    await page.screenshot({
+      path: process.env.NOTEMORA_SCREENSHOTS + "/work-320.png",
+      fullPage: true,
+    });
   await expect(page.getByRole("link", { name: "Цена" })).toHaveAttribute(
     "href",
     "/?project=" + projectId + "&thread=" + threadId,
@@ -1058,6 +1096,57 @@ test("моя работа объединяет события и открыва�
   await page.getByRole("button", { name: "Прочитано" }).click();
   await expect(page.getByText("Новых: 2")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Цена" })).toBeVisible();
+});
+
+test("моя работа возвращается по смещениям сервера", async ({ page }) => {
+  const offsets = [];
+  await page.route(origin + "/api/notifications/work?**", (route) => {
+    const start = Number(
+      new URL(route.request().url()).searchParams.get("offset"),
+    );
+    offsets.push(start);
+    return route.fulfill({
+      json: {
+        items: [{ ...workItem, title: "Строка " + start }],
+        nextOffset: start === 0 ? 7 : start === 7 ? 12 : null,
+      },
+    });
+  });
+  await page.goto(origin + "/my-work");
+  for (const [name, index] of [
+    ["Далее", 7],
+    ["Далее", 12],
+    ["Назад", 7],
+    ["Назад", 0],
+  ]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(
+      page.getByRole("link", { name: "Строка " + index }),
+    ).toBeVisible();
+  }
+  expect(offsets).toEqual([0, 7, 12, 7, 0]);
+});
+
+test("моя работа блокирует повторную отметку до ответа сервера", async ({
+  page,
+}) => {
+  const gate = Promise.withResolvers();
+  await page.route(origin + "/api/notifications/work?**", (route) =>
+    route.fulfill({ json: { items: [workItem], nextOffset: null } }),
+  );
+  await page.route("**/work/*/read", async (route) => {
+    await gate.promise;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto(origin + "/my-work");
+  const mark = page.getByRole("button", { name: "Прочитано", exact: true });
+  try {
+    await mark.click();
+    await expect(mark).toBeDisabled();
+  } finally {
+    gate.resolve();
+  }
+  await expect(mark).toHaveCount(0);
 });
 
 test("настройки, новая навигация и сохранение темы", async ({ page }) => {
@@ -1206,6 +1295,9 @@ for (const theme of ["light", "dark"])
       await page.getByText("Изменить срок", { exact: true }).click();
       const dialog = page.getByRole("dialog");
       const check = dialog.getByRole("checkbox", { name: "Бессрочно" });
+      await expect(check).toBeChecked();
+      await check.uncheck();
+      await expect(dialog.getByRole("spinbutton")).toBeVisible();
       await check.check();
       expect(
         await check.evaluate((input) =>
@@ -1372,11 +1464,19 @@ test("размещение действий, обложка, поиск и пр�
   await searched;
 });
 
-test("геометрия диалогов на коротком экране и на компьютере", async ({
-  page,
-  browserName,
-}) => {
-  test.setTimeout(110000);
+for (const theme of ["light", "dark"])
+  test(
+    "геометрия диалогов на коротком экране и на компьютере · " + theme,
+    async ({ page, browserName }) => {
+      test.setTimeout(110000);
+      await page.addInitScript((value) => {
+        if (window === top) localStorage.setItem("notemora.theme", value);
+      }, theme);
+      await checkDialogs(page, browserName, theme);
+    },
+  );
+
+async function checkDialogs(page, browserName, theme) {
   const member = {
     id: "colleague",
     name: "Имя".repeat(25),
@@ -1452,6 +1552,7 @@ test("геометрия диалогов на коротком экране и 
   async function check(name) {
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAccessibleName(/.+/);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(
       dialog.getByRole("button", { name: "Закрыть", exact: true }),
     ).toBeVisible();
@@ -1493,7 +1594,9 @@ test("геометрия диалогов на коротком экране и 
         await dialog.screenshot({
           path:
             process.env.NOTEMORA_SCREENSHOTS +
-            "/dialogs/" +
+            "/dialogs-" +
+            theme +
+            "/" +
             index +
             "-" +
             width +
@@ -1585,7 +1688,7 @@ test("геометрия диалогов на коротком экране и 
   await button("Отключить публичную ссылку").click();
   await check("Отключить публичную ссылку");
   expect(index).toBe(34);
-});
+}
 
 for (const covers of [false, true]) {
   test(
@@ -1692,3 +1795,86 @@ for (const covers of [false, true]) {
     },
   );
 }
+
+test("проверки сайта возвращаются на предыдущую страницу и сбрасывают историю в архиве", async ({
+  page,
+}) => {
+  const review = {
+    id: projectId,
+    siteId: projectId,
+    siteName: "Сайт",
+    siteUrl: null,
+    siteVersion: 2,
+    startedVersion: 1,
+    createdAt: "2026-01-02T10:00:00Z",
+    closedAt: null,
+  };
+  await page.route(origin + "/api/v1/projects/*/reviews?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const offset = Number(params.get("offset"));
+    const archive = params.get("archived") === "true";
+    return route.fulfill({
+      json: {
+        items: [
+          { ...review, name: (archive ? "Архив " : "Проверка ") + offset },
+        ],
+        nextOffset: offset === 0 ? 10 : offset === 10 ? 22 : null,
+      },
+    });
+  });
+  await page.goto(origin + "/?source=site");
+  const panel = page.getByRole("region", { name: "Проверки сайта" });
+  for (const [name, index] of [
+    ["Далее", 10],
+    ["Далее", 22],
+    ["Назад", 10],
+  ]) {
+    await panel.getByRole("button", { name }).click();
+    await expect(
+      panel.getByRole("option", { name: "Проверка " + index }),
+    ).toHaveCount(1);
+  }
+  await panel.getByLabel("Состояние проверок").selectOption("archive");
+  await expect(panel.getByRole("option", { name: "Архив 0" })).toHaveCount(1);
+  await expect(panel.getByRole("button", { name: "Назад" })).toHaveCount(0);
+});
+
+test("фоновое обновление моей работы сохраняет список и объединяет повторные события фокуса", async ({
+  page,
+}) => {
+  const gate = Promise.withResolvers();
+  let requests = 0;
+  await page.route(origin + "/api/notifications/work?**", async (route) => {
+    const index = ++requests;
+    if (index > 1) await gate.promise;
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            ...workItem,
+            title: index === 1 ? "Цена" : "Цена после обновления",
+          },
+        ],
+        nextOffset: null,
+      },
+    });
+  });
+  await page.goto(origin + "/my-work");
+  const previous = page.getByRole("link", { name: "Цена", exact: true });
+  await expect(previous).toBeVisible();
+  try {
+    const pending = page.waitForRequest((request) =>
+      request.url().includes("/notifications/work?"),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await pending;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(previous).toBeVisible();
+  } finally {
+    gate.resolve();
+  }
+  await expect(
+    page.getByRole("link", { name: "Цена после обновления" }),
+  ).toBeVisible();
+  expect(requests).toBe(2);
+});

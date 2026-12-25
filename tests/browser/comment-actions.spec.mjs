@@ -108,3 +108,39 @@ for (const surface of ["виджет", "кабинет"]) {
     ).toBeEnabled();
   });
 }
+
+test("после ошибки ответа во время обновления можно повторно загрузить обсуждения", async ({
+  page,
+  context,
+}) => {
+  const panel = await openCabinet(page, context);
+  const draft = panel.getByRole("textbox", { name: "Ответить в обсуждении" });
+  await draft.fill("Сохранить после ошибки");
+  const refresh = page.getByRole("button", { name: "Обновить", exact: true });
+  const gate = Promise.withResolvers();
+  await page.route("**/threads?**", async (route) => {
+    await gate.promise;
+    await route.fallback();
+  });
+  await page.route("**/comments", (route) =>
+    route.fulfill({
+      status: 503,
+      json: { detail: "Не удалось сохранить ответ" },
+    }),
+  );
+  try {
+    await refresh.click();
+    await expect(
+      page.getByRole("button", { name: "Загрузка…", exact: true }),
+    ).toBeVisible();
+    await panel.getByRole("button", { name: "Отправить ответ" }).click();
+    await expect(page.getByText("Не удалось сохранить ответ")).toBeVisible();
+    await expect(draft).toHaveValue("Сохранить после ошибки");
+    await expect(refresh).toBeEnabled();
+  } finally {
+    gate.resolve();
+  }
+  await refresh.click();
+  await expect(refresh).toBeEnabled();
+  await expect(draft).toHaveValue("Сохранить после ошибки");
+});

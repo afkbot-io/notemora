@@ -377,7 +377,7 @@ export function Tokens({ projects }: { projects: Project[] }) {
               </span>
             </label>
             {error && <Notice>{error}</Notice>}
-            <button disabled={busy} className="primary full">
+            <button aria-busy={busy} disabled={busy} className="primary full">
               Выпустить токен
             </button>
           </form>

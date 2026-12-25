@@ -27,6 +27,7 @@ FONT_TYPES = {
     ".eot": "application/vnd.ms-fontobject",
 }
 MAX_INLINE_FONT_DATA = 32 * 1024 * 1024
+SRCSET_URL = re.compile(r"[^,\s]\S*")
 RESOURCE_REL = {"stylesheet", "modulepreload", "preload", "icon", "manifest", "mask-icon"}
 RESOURCE_ATTRIBUTES = {
     "audio": {"src"},
@@ -221,12 +222,8 @@ class SandboxDocument(HTMLParser):
         )
         return urlunsplit(("", "", path, parsed.query, parsed.fragment))
 
-    def start(self, tag: str, attrs: list[tuple[str, str | None]], end: str) -> None:
-        if tag == "base":
-            return
-        if tag not in {"html", "head"} and not self.bootstrap_added:
-            self.bootstrap()
-        attributes = dict(attrs)
+    def rewrite_resources(self, tag: str, attributes: dict[str, str | None]) -> None:
+        """Направляет ресурсы страницы в текущую сессию просмотра."""
         names = RESOURCE_ATTRIBUTES.get(tag, set())
         if tag == "link" and not set((attributes.get("rel") or "").lower().split()) & RESOURCE_REL:
             names = set()
@@ -235,6 +232,30 @@ class SandboxDocument(HTMLParser):
                 attributes[name] = self.asset_url(attributes[name])
                 if tag in {"img", "link", "script", "audio", "video"}:
                     attributes["crossorigin"] = "use-credentials"
+        if tag in {"img", "source"} and (srcset := attributes.get("srcset")):
+            attributes["srcset"] = self.rewrite_srcset(srcset)
+            if tag == "img":
+                attributes["crossorigin"] = "use-credentials"
+
+    def rewrite_srcset(self, value: str) -> str:
+        """Запятые внутри URL допустимы, включая встроенные изображения и параметры."""
+        entries = []
+        cursor = 0
+        while match := SRCSET_URL.search(value, cursor):
+            url = match.group()
+            cursor = match.end()
+            descriptor = ""
+            if not url.endswith(","):
+                comma = value.find(",", cursor)
+                end = len(value) if comma == -1 else comma
+                descriptor = value[cursor:end].strip()
+                cursor = end + 1
+            resource = self.asset_url(url.rstrip(","))
+            entries.append(f"{resource} {descriptor}" if descriptor else resource)
+        return ", ".join(entries)
+
+    def rewrite_navigation(self, tag: str, attributes: dict[str, str | None]) -> None:
+        """Сохраняет текущий просмотр при переходах внутри сайта."""
         if tag in {"a", "area", "iframe"}:
             attr = "src" if tag == "iframe" else "href"
             value = attributes.get(attr)
@@ -245,16 +266,17 @@ class SandboxDocument(HTMLParser):
                         ("", "", destination.path, destination.query, destination.fragment)
                     )
                     attributes[attr] = view_target(self.origin, target, self.view_id)
+
+    def start(self, tag: str, attrs: list[tuple[str, str | None]], end: str) -> None:
+        if tag == "base":
+            return
+        if tag not in {"html", "head"} and not self.bootstrap_added:
+            self.bootstrap()
+        attributes = dict(attrs)
+        self.rewrite_resources(tag, attributes)
+        self.rewrite_navigation(tag, attributes)
         if attributes.get("style"):
             attributes["style"] = self.styles.rewrite(attributes["style"], self.file_path)
-        if "srcset" in attributes and "data:" not in (attributes["srcset"] or ""):
-            entries = []
-            for entry in (attributes["srcset"] or "").split(","):
-                if parts := entry.strip().split(maxsplit=1):
-                    entries.append(" ".join([self.asset_url(parts[0]), *parts[1:]]))
-            attributes["srcset"] = ", ".join(entries)
-            if tag == "img":
-                attributes["crossorigin"] = "use-credentials"
         rendered = "".join(
             f' {name}="{escape(value, quote=True)}"' if value is not None else f" {name}"
             for name, value in attributes.items()

@@ -1,9 +1,10 @@
+import { rememberPanelFocus } from "./panel-focus";
 import { widgetToolbar } from "./widget-toolbar";
 import { appendComments } from "./comment-panel";
 import { element, action, icon } from "./widget-elements";
 import { createSnapshots } from "./snapshots";
-import { listenForComparison } from "./comparison";
-import styles from "./widget.css?inline";
+import { createWidgetHost, serviceOrigin } from "./widget-host";
+
 import {
   anchorFor,
   elementAt,
@@ -86,54 +87,17 @@ interface Selection {
 
 /** Монтирует изолированный виджет. destroy отменяет HTTP, наблюдатели, таймеры, popup и освобождает blob URL. */
 export function initReview(options: ReviewOptions): ReviewWidget {
-  const service = new URL(options.serviceUrl);
-  if (
-    service.pathname !== "/" ||
-    service.search ||
-    service.hash ||
-    service.username ||
-    (service.protocol !== "https:" &&
-      !(
-        service.protocol === "http:" &&
-        (["127.0.0.1", "localhost", "[::1]"].includes(service.hostname) ||
-          service.hostname.endsWith(".localhost"))
-      ))
-  )
-    throw new Error("Укажите HTTPS origin Notemora либо локальный loopback");
+  const origin = serviceOrigin(options.serviceUrl);
   if (document.querySelector("[data-review-widget]"))
     throw new Error("Виджет Notemora уже подключён");
   const controller = new AbortController();
   const { signal } = controller;
-  if (
-    options.siteSessionPath &&
-    options.screenshots !== false &&
-    parent !== window
-  )
-    listenForComparison(service.origin, signal);
-  const host = element("div");
-  host.setAttribute("data-review-widget", "");
-  if (options.siteSessionPath && parent !== window) {
-    window.addEventListener(
-      "message",
-      (event) => {
-        if (
-          event.origin !== service.origin ||
-          event.source !== parent ||
-          event.data?.type !== "notemora:theme"
-        )
-          return;
-        host.dataset.theme = event.data.theme === "dark" ? "dark" : "light";
-      },
-      { signal },
-    );
-  }
-  host.style.cssText =
-    "position:fixed;inset:0;pointer-events:none;z-index:2147483600;";
-  const shadow = host.attachShadow({ mode: "open" });
-  const sheet = element("style", styles);
-  const ui = element("div");
-  const geometry = element("div", "", "geometry");
-  shadow.append(sheet, geometry, ui);
+  const { host, shadow, ui, geometry } = createWidgetHost(
+    origin,
+    Boolean(options.siteSessionPath),
+    options.screenshots !== false,
+    signal,
+  );
   const pickerControls = element("div", "", "picker-controls");
   pickerControls.setAttribute("role", "group");
   pickerControls.setAttribute("aria-label", "Уточнить элемент");
@@ -191,7 +155,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   if (pendingThread) active = panel = true;
   const drafts = new Map<string, Draft>();
   const client = new ReviewClient(
-    service.origin,
+    origin,
     options.projectId,
     () => session?.accessToken,
   );
@@ -370,14 +334,14 @@ export function initReview(options: ReviewOptions): ReviewWidget {
         publishedSiteSession(signal, options.siteSessionPath),
       );
     const start = window.top === window ? startRedirectSignIn : signIn;
-    await completeLogin(start(service.origin, options.projectId, signal));
+    await completeLogin(start(origin, options.projectId, signal));
   }
   async function logout() {
     if (busy || !session) return;
     busy = "logout";
     try {
       const response = await fetch(
-        new URL("/api/auth/widget-session", service.origin),
+        new URL("/api/auth/widget-session", origin),
         {
           method: "DELETE",
           credentials: "omit",
@@ -907,6 +871,236 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       geometry.append(outline, pin);
     }
   }
+  function renderThreadList(body: HTMLElement, visibleThreads: ReviewThread[]) {
+    const input = element("input");
+    input.type = "search";
+    input.placeholder = "Поиск по замечаниям";
+    input.setAttribute("aria-label", "Поиск комментариев");
+    input.value = search;
+    input.dataset.focus = "search";
+    input.oninput = () => {
+      search = input.value;
+      render();
+    };
+    body.append(input);
+    const controls = element("div", "", "controls");
+    controls.append(
+      action(allPages ? "Все страницы" : "Эта страница", () => {
+        allPages = !allPages;
+        render();
+      }),
+      action(loading ? "Загрузка…" : "Обновить", () => void load()),
+    );
+    body.append(controls);
+    const query = search.trim().toLocaleLowerCase();
+    const current = context();
+    const list = visibleThreads.filter(
+      (thread) =>
+        (allPages || samePage(thread.context, current)) &&
+        (!query ||
+          [
+            thread.context.pageTitle,
+            thread.context.sitePath ?? "",
+            thread.anchor.label,
+            ...thread.comments.map((comment) => comment.body),
+          ].some((value) => value.toLocaleLowerCase().includes(query))),
+    );
+    if (!list.length) {
+      const pending = linkedLoading
+        ? "Открываем обсуждение…"
+        : loading
+          ? "Загружаем комментарии…"
+          : "Нет комментариев";
+      const status = element("div", pending, "empty");
+      if (linkedLoading || loading) status.setAttribute("role", "status");
+      body.append(status);
+    }
+    for (const thread of list) {
+      const row = action(
+        "",
+        () =>
+          choose({
+            anchor: thread.anchor,
+            context: thread.context,
+            threadId: thread.id,
+          }),
+        "row",
+      );
+      row.append(
+        element("strong", thread.context.pageTitle),
+        element("span", thread.comments[0]?.body ?? ""),
+        element("span", `${thread.anchor.label} · ${thread.comments.length}`),
+      );
+      body.append(row);
+    }
+  }
+
+  function renderSelection(
+    body: HTMLElement,
+    selectedThread: ReviewThread | undefined,
+  ) {
+    if (!selected) return;
+    const back = action(
+      "Все обсуждения",
+      () => {
+        selected = undefined;
+        render();
+      },
+      "back link",
+    );
+    back.prepend(icon("back"));
+    body.append(
+      back,
+      element("div", selected.context.pageTitle, "block-label"),
+    );
+    if (selected.context.sitePath)
+      body.append(
+        element("p", selected.context.sitePath, "block-label thread-route"),
+      );
+    const controls = element("div", "", "controls");
+    const label = navigation
+      ? "Открываем страницу…"
+      : blockWait
+        ? "Ищем блок…"
+        : "Показать блок";
+    const show = action(label, () => {
+      if (!blockWait) showBlock();
+    });
+    if (blockWait) {
+      show.setAttribute("aria-busy", "true");
+      show.setAttribute("aria-disabled", "true");
+    }
+    show.dataset.focus = "show-block";
+    show.prepend(icon("target"));
+    controls.append(show);
+    body.append(controls);
+    const thread = selectedThread;
+    if (!thread) body.append(element("p", "Новое обсуждение", "muted"));
+    if (thread?.reviewClosed)
+      body.append(element("p", "Проверка закрыта", "muted"));
+    const comments = thread?.comments ?? [];
+    const ids = new Set(comments.map((comment) => comment.id));
+    if (selected.replyTo && !ids.has(selected.replyTo.id))
+      selected.replyTo = undefined;
+    appendComments(body, {
+      comments,
+      closed: Boolean(thread?.reviewClosed),
+      confirmation,
+      image,
+      setMark,
+      remove,
+      confirmRemoval(id) {
+        confirmation = id;
+        render();
+      },
+      reply(comment) {
+        if (!selected || busy) return;
+        selected.replyTo = comment;
+        render();
+        shadow.querySelector("textarea")?.focus();
+      },
+    });
+  }
+
+  function renderComposer(pane: HTMLElement) {
+    if (!selected) return;
+    const form = element("form", "", "composer");
+    const label = element(
+      "label",
+      selected.replyTo
+        ? `Ответ на комментарий · ${selected.replyTo.author.name}`
+        : selected.threadId
+          ? "Ответить"
+          : "Комментарий",
+    );
+    const input = element("textarea");
+    input.maxLength = 4000;
+    input.value = draft().body;
+    input.dataset.focus = "composer";
+    input.id = "review-composer";
+    input.required = true;
+    input.disabled = busy !== null;
+    label.htmlFor = input.id;
+    input.oninput = () => {
+      const value = draft();
+      if (value.body !== input.value) {
+        value.body = input.value;
+        value.requestId = crypto.randomUUID();
+        value.prepared = undefined;
+      }
+      if (selected) beginCapture(value, selected.anchor);
+    };
+    const button = element(
+      "button",
+      busy === "send" ? "Отправка…" : "Отправить",
+      "primary",
+    );
+    button.type = "submit";
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (!busy) void send();
+    };
+    const buttons = element("div", "", "composer-actions");
+    form.append(label);
+    if (selected.replyTo) {
+      form.append(element("p", selected.replyTo.body, "reply-quote"));
+      buttons.append(
+        action(
+          "Отменить ответ",
+          () => {
+            if (!selected) return;
+            selected.replyTo = undefined;
+            render();
+            shadow.querySelector("textarea")?.focus();
+          },
+          "link",
+        ),
+      );
+    }
+    form.append(input);
+    if (!selected.replyTo && options.screenshots !== false)
+      form.append(
+        element("span", "Снимок страницы будет прикреплён.", "muted"),
+      );
+    buttons.append(button);
+    form.append(buttons);
+    pane.append(form);
+  }
+
+  function renderPanelBody(
+    body: HTMLElement,
+    visibleThreads: ReviewThread[],
+    selectedThread: ReviewThread | undefined,
+  ) {
+    if (!session && linkedLoading && busy === "login") {
+      const status = element("p", "Открываем обсуждение…", "muted");
+      status.setAttribute("role", "status");
+      body.append(status);
+    } else if (!session) {
+      const loginBlock = element("div", "", "login");
+      loginBlock.append(
+        element("strong", "Войдите в Notemora"),
+        action(
+          busy ? "Открываем вход…" : "Войти",
+          () => void login(),
+          "primary",
+        ),
+      );
+      body.append(loginBlock);
+    } else {
+      const account = element("div", "", "controls account");
+      const logoutButton = action("Выйти", () => void logout(), "link");
+      logoutButton.prepend(icon("logout"));
+      account.append(element("span", session.user.name, "muted"), logoutButton);
+      body.append(account);
+      if (selected) {
+        renderSelection(body, selectedThread);
+      } else {
+        renderThreadList(body, visibleThreads);
+      }
+    }
+  }
+
   function render() {
     if (destroyed) return;
     if (
@@ -937,14 +1131,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       (total, thread) => total + thread.comments.length,
       0,
     );
-    const focused = shadow.activeElement;
-    const focusName =
-      focused instanceof HTMLElement ? focused.dataset.focus : undefined;
-    const selectionStart =
-      focused instanceof HTMLTextAreaElement ||
-      focused instanceof HTMLInputElement
-        ? focused.selectionStart
-        : null;
+    const restoreFocus = rememberPanelFocus(shadow);
     const previousBody = ui.querySelector<HTMLElement>(".panel > .body");
     const previousDiscussion = previousBody?.dataset.discussion;
     const scrollTop = previousBody?.scrollTop ?? 0;
@@ -997,162 +1184,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       pane.append(header);
       const body = element("div", "", "body");
       body.dataset.discussion = currentKey();
-      if (!session && linkedLoading && busy === "login") {
-        const status = element("p", "Открываем обсуждение…", "muted");
-        status.setAttribute("role", "status");
-        body.append(status);
-      } else if (!session) {
-        const loginBlock = element("div", "", "login");
-        loginBlock.append(
-          element("strong", "Войдите в Notemora"),
-          action(
-            busy ? "Открываем вход…" : "Войти",
-            () => void login(),
-            "primary",
-          ),
-        );
-        body.append(loginBlock);
-      } else {
-        const account = element("div", "", "controls account");
-        const logoutButton = action("Выйти", () => void logout(), "link");
-        logoutButton.prepend(icon("logout"));
-        account.append(
-          element("span", session.user.name, "muted"),
-          logoutButton,
-        );
-        body.append(account);
-        if (selected) {
-          const back = action(
-            "Все обсуждения",
-            () => {
-              selected = undefined;
-              render();
-            },
-            "back link",
-          );
-          back.prepend(icon("back"));
-          body.append(
-            back,
-            element("div", selected.context.pageTitle, "block-label"),
-          );
-          if (selected.context.sitePath)
-            body.append(
-              element(
-                "p",
-                selected.context.sitePath,
-                "block-label thread-route",
-              ),
-            );
-          const controls = element("div", "", "controls");
-          const label = navigation
-            ? "Открываем страницу…"
-            : blockWait
-              ? "Ищем блок…"
-              : "Показать блок";
-          const show = action(label, () => {
-            if (!blockWait) showBlock();
-          });
-          if (blockWait) {
-            show.setAttribute("aria-busy", "true");
-            show.setAttribute("aria-disabled", "true");
-          }
-          show.dataset.focus = "show-block";
-          show.prepend(icon("target"));
-          controls.append(show);
-          body.append(controls);
-          const thread = selectedThread;
-          if (!thread) body.append(element("p", "Новое обсуждение", "muted"));
-          if (thread?.reviewClosed)
-            body.append(element("p", "Проверка закрыта", "muted"));
-          const comments = thread?.comments ?? [];
-          const ids = new Set(comments.map((comment) => comment.id));
-          if (selected.replyTo && !ids.has(selected.replyTo.id))
-            selected.replyTo = undefined;
-          appendComments(body, {
-            comments,
-            closed: Boolean(thread?.reviewClosed),
-            confirmation,
-            image,
-            setMark,
-            remove,
-            confirmRemoval(id) {
-              confirmation = id;
-              render();
-            },
-            reply(comment) {
-              if (!selected || busy) return;
-              selected.replyTo = comment;
-              render();
-              shadow.querySelector("textarea")?.focus();
-            },
-          });
-        } else {
-          const input = element("input");
-          input.type = "search";
-          input.placeholder = "Поиск по замечаниям";
-          input.setAttribute("aria-label", "Поиск комментариев");
-          input.value = search;
-          input.dataset.focus = "search";
-          input.oninput = () => {
-            search = input.value;
-            render();
-          };
-          body.append(input);
-          const controls = element("div", "", "controls");
-          controls.append(
-            action(allPages ? "Все страницы" : "Эта страница", () => {
-              allPages = !allPages;
-              render();
-            }),
-            action(loading ? "Загрузка…" : "Обновить", () => void load()),
-          );
-          body.append(controls);
-          const query = search.trim().toLocaleLowerCase();
-          const current = context();
-          const list = visibleThreads.filter(
-            (thread) =>
-              (allPages || samePage(thread.context, current)) &&
-              (!query ||
-                [
-                  thread.context.pageTitle,
-                  thread.context.sitePath ?? "",
-                  thread.anchor.label,
-                  ...thread.comments.map((comment) => comment.body),
-                ].some((value) => value.toLocaleLowerCase().includes(query))),
-          );
-          if (!list.length) {
-            const pending = linkedLoading
-              ? "Открываем обсуждение…"
-              : loading
-                ? "Загружаем комментарии…"
-                : "Нет комментариев";
-            const status = element("div", pending, "empty");
-            if (linkedLoading || loading) status.setAttribute("role", "status");
-            body.append(status);
-          }
-          for (const thread of list) {
-            const row = action(
-              "",
-              () =>
-                choose({
-                  anchor: thread.anchor,
-                  context: thread.context,
-                  threadId: thread.id,
-                }),
-              "row",
-            );
-            row.append(
-              element("strong", thread.context.pageTitle),
-              element("span", thread.comments[0]?.body ?? ""),
-              element(
-                "span",
-                `${thread.anchor.label} · ${thread.comments.length}`,
-              ),
-            );
-            body.append(row);
-          }
-        }
-      }
+      renderPanelBody(body, visibleThreads, selectedThread);
       if (error) {
         const notice = element("p", error, "error");
         notice.setAttribute("role", "alert");
@@ -1160,67 +1192,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       }
       pane.append(body);
       if (session && selected && !selectedThread?.reviewClosed) {
-        const form = element("form", "", "composer");
-        const label = element(
-          "label",
-          selected.replyTo
-            ? `Ответ на комментарий · ${selected.replyTo.author.name}`
-            : selected.threadId
-              ? "Ответить"
-              : "Комментарий",
-        );
-        const input = element("textarea");
-        input.maxLength = 4000;
-        input.value = draft().body;
-        input.dataset.focus = "composer";
-        input.id = "review-composer";
-        input.required = true;
-        input.disabled = busy !== null;
-        label.htmlFor = input.id;
-        input.oninput = () => {
-          const value = draft();
-          if (value.body !== input.value) {
-            value.body = input.value;
-            value.requestId = crypto.randomUUID();
-            value.prepared = undefined;
-          }
-          beginCapture(value, selected!.anchor);
-        };
-        const button = element(
-          "button",
-          busy === "send" ? "Отправка…" : "Отправить",
-          "primary",
-        );
-        button.type = "submit";
-        form.onsubmit = (event) => {
-          event.preventDefault();
-          if (!busy) void send();
-        };
-        const buttons = element("div", "", "composer-actions");
-        form.append(label);
-        if (selected.replyTo) {
-          form.append(element("p", selected.replyTo.body, "reply-quote"));
-          buttons.append(
-            action(
-              "Отменить ответ",
-              () => {
-                if (!selected) return;
-                selected.replyTo = undefined;
-                render();
-                shadow.querySelector("textarea")?.focus();
-              },
-              "link",
-            ),
-          );
-        }
-        form.append(input);
-        if (!selected.replyTo && options.screenshots !== false)
-          form.append(
-            element("span", "Снимок страницы будет прикреплён.", "muted"),
-          );
-        buttons.append(button);
-        form.append(buttons);
-        pane.append(form);
+        renderComposer(pane);
       }
       if (busy) {
         for (const button of pane.querySelectorAll("button")) {
@@ -1233,27 +1205,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       if (body.dataset.discussion === previousDiscussion)
         body.scrollTop = scrollTop;
     }
-    if (focusName) {
-      const next = shadow.querySelector(
-        `[data-focus="${CSS.escape(focusName)}"]`,
-      );
-      if (
-        next instanceof HTMLButtonElement &&
-        (next.classList.contains("comment-mark") ||
-          focusName === "show-block") &&
-        !next.disabled
-      ) {
-        next.focus({ preventScroll: true });
-      } else if (
-        (next instanceof HTMLInputElement ||
-          next instanceof HTMLTextAreaElement) &&
-        !next.disabled
-      ) {
-        next.focus({ preventScroll: true });
-        if (selectionStart !== null)
-          next.setSelectionRange(selectionStart, selectionStart);
-      }
-    }
+    restoreFocus();
     positionToolbar();
     queueGeometry();
   }
@@ -1308,6 +1260,9 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     if (event instanceof MouseEvent && event.button !== 0) return;
     if (event.type === "pointerdown" && event instanceof MouseEvent)
       movePicker(event.clientX, event.clientY);
+    finishPick(event);
+  }
+  function finishPick(event: Event) {
     let point: { clientX: number; clientY: number } | undefined;
     if (
       event instanceof MouseEvent &&
@@ -1344,6 +1299,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
           node instanceof HTMLSelectElement ||
           (node instanceof HTMLElement && node.isContentEditable),
       );
+    const modified = event.ctrlKey || event.metaKey || event.altKey;
     if (event.key === "Escape" && active && (panel || picking || reveal)) {
       event.stopImmediatePropagation();
       if (reveal) return finishReveal();
@@ -1354,7 +1310,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
       render();
       return;
     }
-    if (picking && !busy && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (picking && !busy && !modified) {
       if (
         ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)
       ) {
@@ -1374,9 +1330,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
     }
     if (
       !editing &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
+      !modified &&
       (event.code === "KeyC" || event.key.toLowerCase() === "c")
     ) {
       event.preventDefault();
@@ -1448,11 +1402,7 @@ export function initReview(options: ReviewOptions): ReviewWidget {
   } else if (window.top === window) {
     queueMicrotask(() => {
       if (signal.aborted) return;
-      const result = resumeRedirectSignIn(
-        service.origin,
-        options.projectId,
-        signal,
-      );
+      const result = resumeRedirectSignIn(origin, options.projectId, signal);
       if (!result) return;
       pageKey = pageIdentity(context());
       active = true;

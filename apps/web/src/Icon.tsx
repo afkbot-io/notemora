@@ -1,4 +1,5 @@
 const paths = {
+  refresh: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
   add: "M12 5v14M5 12h14",
   close: "m6 6 12 12M6 18 18 6",
   exit: "M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m5-13 5 5-5 5M9 12h11",

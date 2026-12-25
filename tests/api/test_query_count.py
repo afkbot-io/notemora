@@ -75,3 +75,33 @@ def test_warm_session_checks_user_and_credential_in_one_query(api):
     with capture_sql(app.state.engine) as statements:
         assert client.get("/api/auth/me").is_success
     assert len(statements) == 1
+
+
+def test_personal_queue_loads_only_summary_columns(api, project):
+    """Карточки очереди не требуют всех полей обсуждения или отдельного запроса на строку."""
+    client, app = api
+    created = []
+    for index in range(51):
+        body = new_comment()
+        body["anchor"]["key"] = f"work-{index}"
+        body["body"] = "Длинное сообщение " * 20
+        saved = client.post(f"/api/v1/projects/{project['id']}/threads", json=body)
+        assert saved.is_success
+        created.append(saved.json()["id"])
+    with capture_sql(app.state.engine) as statements:
+        response = client.get("/api/notifications/work", params={"projectId": project["id"]})
+    assert response.status_code == 200
+    rows = response.json()["items"]
+    assert response.json()["nextOffset"] == 50
+    assert len(rows) == 50 and all(len(row["preview"]) == 180 for row in rows)
+    assert len(statements) <= 2
+    assert not any(
+        "threads.anchor_digest" in sql or "threads.page_key" in sql for sql in statements
+    )
+
+    tail = client.get(
+        "/api/notifications/work",
+        params={"projectId": project["id"], "offset": response.json()["nextOffset"]},
+    ).json()
+    assert tail["nextOffset"] is None
+    assert [row["threadId"] for row in rows + tail["items"]] == created[::-1]

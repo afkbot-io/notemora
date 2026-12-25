@@ -4,6 +4,35 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import ts from "typescript";
 
+// Внутренние функции имеют собственный бюджет. Учитываем также ветвления JSX.
+function checkBranches(node, tree, limit) {
+  let branches = 0;
+  function count(child) {
+    if (child !== node && ts.isFunctionLike(child)) return;
+    if (
+      ts.isIfStatement(child) ||
+      ts.isConditionalExpression(child) ||
+      ts.isCaseClause(child) ||
+      ts.isIterationStatement(child, false) ||
+      ts.isCatchClause(child) ||
+      (ts.isBinaryExpression(child) &&
+        [
+          ts.SyntaxKind.AmpersandAmpersandToken,
+          ts.SyntaxKind.BarBarToken,
+          ts.SyntaxKind.QuestionQuestionToken,
+        ].includes(child.operatorToken.kind))
+    )
+      branches++;
+    ts.forEachChild(child, count);
+  }
+  count(node);
+  const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+  assert(
+    branches <= limit,
+    `${tree.fileName}:${line} — ${branches} ветвлений при лимите ${limit}`,
+  );
+}
+
 for (const workspace of ["apps/web", "packages/sdk"]) {
   const root = resolve(workspace, "src");
   const { dependencies } = JSON.parse(
@@ -20,6 +49,8 @@ for (const workspace of ["apps/web", "packages/sdk"]) {
       ts.ScriptTarget.Latest,
     );
     function visit(node) {
+      if (ts.isFunctionLike(node))
+        checkBranches(node, tree, workspace === "packages/sdk" ? 30 : 40);
       const dynamic =
         ts.isCallExpression(node) &&
         (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -76,4 +107,19 @@ for (const workspace of ["apps/web", "packages/sdk"]) {
     done.add(file);
   }
   for (const file of files) check(file);
+}
+
+for (const path of readdirSync("tests/browser", { recursive: true })) {
+  if (!path.endsWith(".mjs")) continue;
+  const file = resolve("tests/browser", path);
+  const tree = ts.createSourceFile(
+    file,
+    readFileSync(file, "utf8"),
+    ts.ScriptTarget.Latest,
+  );
+  function visit(node) {
+    if (ts.isFunctionLike(node)) checkBranches(node, tree, 20);
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
 }

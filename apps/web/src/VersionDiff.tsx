@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod/mini";
-import { request, message } from "./api";
-import { Modal, Notice } from "./ui";
+import { message } from "./api";
+import { highlight, snapshots } from "./page-comparison";
+import { useCollection } from "./useCollection";
+import { Icon } from "./Icon";
+import { Notice } from "./ui";
 
 const diffSchema = z.object({
   added: z.array(z.string()),
@@ -15,179 +18,294 @@ const names = {
   changed: "Изменены",
 } as const;
 
-/** Оставляет контекст основной сборки и выделяет красным расхождения видимой части. */
-function highlight(a: ImageData, b: ImageData, canvas: HTMLCanvasElement) {
-  if (Math.abs(a.width - b.width) > 1 || Math.abs(a.height - b.height) > 1)
-    throw new Error("Сравните области одного размера.");
-  const width = Math.min(a.width, b.width),
-    height = Math.min(a.height, b.height);
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas недоступен.");
-  const result = ctx.createImageData(width, height);
-  let count = 0;
-  for (let y = 0; y < height; y++)
-    for (let x = 0; x < width; x++) {
-      const i = (y * a.width + x) * 4,
-        j = (y * b.width + x) * 4,
-        k = (y * width + x) * 4;
-      const delta = Math.max(
-        Math.abs(a.data[i]! - b.data[j]!),
-        Math.abs(a.data[i + 1]! - b.data[j + 1]!),
-        Math.abs(a.data[i + 2]! - b.data[j + 2]!),
-      );
-      if (delta > 24) {
-        count++;
-        result.data[k] = 228;
-        result.data[k + 1] = 38;
-        result.data[k + 2] = 72;
-      } else {
-        const gray = 105 + b.data[j]! * 0.55;
-        result.data[k] = result.data[k + 1] = result.data[k + 2] = gray;
-      }
-      result.data[k + 3] = 255;
-    }
-  ctx.putImageData(result, 0, 0);
-  return (100 * count) / (width * height);
-}
-
-export function VersionDiff({
-  project,
-  site,
-  before,
-  after,
-  close,
-}: {
-  project: string;
+type Versions = {
   site: string;
+  project: string;
   before: number;
   after: number;
-  close: () => void;
-}) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const [files, setFiles] = useState<z.infer<typeof diffSchema>>();
+};
+
+function useFiles({ site, project, before, after }: Versions) {
+  const files = useCollection(
+    "/v1/projects/" +
+      project +
+      "/sites/" +
+      site +
+      "/diff?before=" +
+      before +
+      "&after=" +
+      after,
+    diffSchema,
+  );
+  return files;
+}
+function Files({ files }: { files: ReturnType<typeof useFiles> }) {
+  if (files.error) return <Notice>{files.error}</Notice>;
+  if (!files.data)
+    return (
+      <span className="busy" role="status">
+        Файлы…
+      </span>
+    );
+  const data = files.data;
+  return (
+    <aside className="diff-files" aria-label="Файлы сборки">
+      {(["changed", "added", "removed"] as const).map(
+        (key) =>
+          data[key].length > 0 && (
+            <div key={key}>
+              <strong>
+                {names[key]} · {data[key].length}
+              </strong>
+              {data[key].map((path) => (
+                <code key={path}>{path}</code>
+              ))}
+            </div>
+          ),
+      )}
+      <p>Без изменений · {data.unchanged}</p>
+    </aside>
+  );
+}
+
+function paint(
+  canvas: HTMLCanvasElement | null,
+  image: ImageData,
+  height: number,
+) {
+  const ctx = canvas?.getContext("2d");
+  if (!canvas || !ctx) throw new Error("Снимок недоступен.");
+  canvas.width = image.width;
+  canvas.height = height;
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, image.height, image.width, height - image.height);
+  ctx.putImageData(image, 0, 0);
+  return ctx;
+}
+
+export function VersionDiff(props: Versions) {
+  const files = useFiles(props);
+  const [showFiles, setShowFiles] = useState(false);
+  const left = useRef<HTMLCanvasElement>(null),
+    right = useRef<HTMLCanvasElement>(null),
+    marked = useRef<HTMLCanvasElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const [scrollable, setScrollable] = useState(false);
+  useEffect(() => {
+    const viewport = scroll.current;
+    const image = marked.current;
+    if (!viewport || !image) return;
+    const observer = new ResizeObserver(() =>
+      setScrollable(viewport.scrollHeight > viewport.clientHeight + 1),
+    );
+    observer.observe(viewport);
+    observer.observe(image);
+    return () => observer.disconnect();
+  }, []);
+  const [revision, setRevision] = useState(0);
+  const [overlay, setOverlay] = useState(false);
+  const [mix, setMix] = useState(50);
   const [error, setError] = useState("");
-  const [note, setNote] = useState("Сравниваем видимые области…");
-  const [done, setDone] = useState(false);
+  const [rows, setRows] = useState<number[]>();
+  const [index, setIndex] = useState(-1);
   useEffect(() => {
     const controller = new AbortController();
-    const { signal } = controller;
-    void request(
-      "/v1/projects/" +
-        project +
-        "/sites/" +
-        site +
-        "/diff?before=" +
-        before +
-        "&after=" +
-        after,
-      diffSchema,
-      { signal },
-    )
-      .then(setFiles)
+    snapshots(controller.signal)
+      .then(([a, b]) => {
+        if (controller.signal.aborted) return;
+        const { result, regions } = highlight(a, b);
+        paint(left.current, a, result.height);
+        paint(right.current, b, result.height);
+        const ctx = paint(marked.current, result, result.height);
+        ctx.strokeStyle = "#e32654";
+        ctx.lineWidth = 2;
+        ctx.fillStyle = "rgba(226,38,84,.05)";
+        for (const area of regions) {
+          const x = Math.max(1, area.left - 24),
+            y = Math.max(1, area.top - 6);
+          ctx.beginPath();
+          ctx.roundRect(
+            x,
+            y,
+            Math.min(result.width - 1, area.right + 25) - x,
+            Math.min(result.height - 1, area.bottom + 7) - y,
+            5,
+          );
+          ctx.fill();
+          ctx.stroke();
+        }
+        setRows(regions.map((area) => area.top));
+      })
       .catch((reason) => {
-        if (!signal.aborted) setError(message(reason));
-      });
-    const frames = [
-      ...document.querySelectorAll<HTMLIFrameElement>(".comparing iframe"),
-    ];
-    const id = crypto.randomUUID();
-    if (frames.length !== 2 || frames.some((f) => !f.clientWidth)) {
-      setNote(
-        "Для сравнения пикселей откройте обе версии рядом на широком экране.",
-      );
-      return () => controller.abort();
+        if (!controller.signal.aborted) {
+          setRows(undefined);
+          setError(message(reason));
+        }
+      })
+      .finally(() => controller.abort());
+    return () => controller.abort();
+  }, [revision]);
+  useEffect(() => {
+    let timer: number | undefined;
+    function resize() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setIndex(-1);
+        setError("");
+        setRevision((v) => v + 1);
+      }, 250);
     }
-    const snapshots = new Map<number, ImageData>();
-    const timer = setTimeout(
-      () =>
-        setNote("Снимки недоступны. Проверьте загрузку страниц и повторите."),
-      9000,
-    );
-    window.addEventListener(
-      "message",
-      (event) => {
-        const index = frames.findIndex((f) => f.contentWindow === event.source);
-        if (
-          index < 0 ||
-          event.origin !== "null" ||
-          event.data?.type !== "notemora:pixels" ||
-          event.data.id !== id
-        )
-          return;
-        const pixels: unknown = event.data.pixels;
-        if (
-          !(pixels instanceof ImageData) ||
-          pixels.width * pixels.height > 4000000
-        ) {
-          clearTimeout(timer);
-          setNote("Не удалось получить снимок одной из версий.");
-          return;
-        }
-        snapshots.set(index, pixels);
-        if (snapshots.size === 2 && ref.current) {
-          clearTimeout(timer);
-          try {
-            const percent = highlight(
-              snapshots.get(0)!,
-              snapshots.get(1)!,
-              ref.current,
-            );
-            setNote(
-              percent
-                ? "Красным отмечены отличия · " +
-                    percent.toLocaleString("ru-RU", {
-                      maximumFractionDigits: 3,
-                    }) +
-                    " % видимой области"
-                : "В видимой области различий выше порога нет.",
-            );
-            setDone(true);
-          } catch (reason) {
-            setNote(message(reason));
-          }
-        }
-      },
-      { signal },
-    );
-    for (const frame of frames)
-      frame.contentWindow?.postMessage({ type: "notemora:compare", id }, "*");
+    window.addEventListener("resize", resize);
     return () => {
-      clearTimeout(timer);
-      controller.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("resize", resize);
     };
-  }, [project, site, before, after]);
+  }, []);
+  function jump(direction: number) {
+    const el = scroll.current;
+    if (!el || !rows?.length || !marked.current) return;
+    const next =
+      index < 0
+        ? direction > 0
+          ? 0
+          : rows.length - 1
+        : (index + direction + rows.length) % rows.length;
+    setIndex(next);
+    el.scrollTop =
+      (rows[next]! * el.clientWidth) / marked.current.width -
+      el.clientHeight * 0.25;
+  }
   return (
-    <Modal title={"Различия · v" + before + " → v" + after} close={close}>
-      <div className="diff-content">
-        <p role="status">{note}</p>
-        <canvas hidden={!done} ref={ref} aria-label="Подсветка изменений" />
-        <p className="muted small">
-          Сверьте маршрут и прокрутку. Снимки исключают поля ввода и приватные
-          блоки. Динамические данные могут отличаться.
-        </p>
-        {error && <Notice>{error}</Notice>}
-        {files && (
-          <>
-            <h3>Файлы сборки</h3>
-            {(["changed", "added", "removed"] as const).map(
-              (key) =>
-                files[key].length > 0 && (
-                  <details key={key} open>
-                    <summary>
-                      {names[key]} · {files[key].length}
-                    </summary>
-                    {files[key].map((path) => (
-                      <code key={path}>{path}</code>
-                    ))}
-                  </details>
-                ),
-            )}
-            <p>Без изменений · {files.unchanged}</p>
-          </>
-        )}
+    <section className="diff-view" aria-label="Различия версий">
+      <div className="diff-tools">
+        <strong>
+          v{props.before} → v{props.after}
+        </strong>
+        <div className="view-switch">
+          <button aria-pressed={!overlay} onClick={() => setOverlay(false)}>
+            Подсветка
+          </button>
+          <button aria-pressed={overlay} onClick={() => setOverlay(true)}>
+            Наложение
+          </button>
+        </div>
+        {rows &&
+          (overlay ? (
+            <label className="diff-mix">
+              v{props.before}
+              <input
+                aria-label="Доля основной версии"
+                type="range"
+                min="0"
+                max="100"
+                value={mix}
+                onChange={(e) => setMix(Number(e.target.value))}
+              />
+              v{props.after}
+            </label>
+          ) : (
+            <div className="diff-jump" role="status">
+              {rows.length && !scrollable ? (
+                <>
+                  <span className="diff-key" />
+                  {rows.length === 1
+                    ? "1 изменение"
+                    : "Участков · " + rows.length}
+                </>
+              ) : rows.length === 1 ? (
+                <button
+                  className="single-change"
+                  aria-label="Следующее изменение"
+                  onClick={() => jump(1)}
+                >
+                  <span className="diff-key" />К изменению <Icon name="down" />
+                </button>
+              ) : rows.length ? (
+                <>
+                  <span className="diff-key" />
+                  {index < 0
+                    ? "Участков · " + rows.length
+                    : index + 1 + " / " + rows.length}
+                  <button
+                    aria-label="Предыдущее изменение"
+                    onClick={() => jump(-1)}
+                  >
+                    <Icon name="up" />
+                  </button>
+                  <button
+                    aria-label="Следующее изменение"
+                    onClick={() => jump(1)}
+                  >
+                    <Icon name="down" />
+                  </button>
+                </>
+              ) : (
+                "Различий нет"
+              )}
+            </div>
+          ))}
+        <button
+          aria-label="Обновить снимки"
+          title="Обновить снимки"
+          disabled={!rows && !error}
+          onClick={() => {
+            setIndex(-1);
+            setRows(undefined);
+            setError("");
+            setRevision((v) => v + 1);
+          }}
+        >
+          <Icon name="refresh" />
+        </button>
+        <button
+          className="files-toggle"
+          aria-expanded={showFiles}
+          onClick={() => setShowFiles((v) => !v)}
+        >
+          Файлы
+          {files.data &&
+            " · " +
+              (files.data.changed.length +
+                files.data.removed.length +
+                files.data.added.length)}
+        </button>
       </div>
-    </Modal>
+      <div className="diff-body">
+        {showFiles && <Files files={files} />}
+        <div
+          className="diff-scroll"
+          ref={scroll}
+          tabIndex={0}
+          aria-label="Снимки страниц"
+        >
+          {!rows &&
+            (error ? (
+              <Notice>{error}</Notice>
+            ) : (
+              <p className="busy" role="status">
+                Сравниваем страницы…
+              </p>
+            ))}
+          <div className="diff-stack" hidden={!rows}>
+            <canvas
+              ref={left}
+              aria-label={"Версия " + props.before}
+              hidden={!overlay}
+            />
+            <canvas
+              ref={right}
+              aria-label={"Версия " + props.after}
+              hidden={!overlay}
+              style={{ opacity: mix / 100 }}
+            />
+            <canvas
+              ref={marked}
+              aria-label="Подсветка изменений"
+              hidden={overlay}
+            />
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

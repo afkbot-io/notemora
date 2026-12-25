@@ -55,7 +55,12 @@ function LivePreview({ site }: { site: Site }) {
         onError={() => setCover("")}
       />
     );
-  if (!url) return <span>{failed ? "Превью недоступно" : "Загрузка…"}</span>;
+  if (!url)
+    return (
+      <span className={failed ? undefined : "busy"}>
+        {failed ? "Превью недоступно" : "Загрузка…"}
+      </span>
+    );
   return (
     <iframe
       src={url}

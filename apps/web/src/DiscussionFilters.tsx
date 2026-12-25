@@ -134,7 +134,11 @@ export function DiscussionFilters({
           setSearch(event.target.value);
         }}
       />
-      <button disabled={loading || busy} onClick={() => void load()}>
+      <button
+        aria-busy={loading}
+        disabled={loading || busy}
+        onClick={() => void load()}
+      >
         {loading ? "Загрузка…" : "Обновить"}
       </button>
     </div>

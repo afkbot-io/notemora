@@ -259,6 +259,8 @@ def test_versions_keep_html_assets_and_comments_with_the_original_build(sandbox_
     assert current["siteVersion"] == 2
     work = browser.get("/api/notifications/work?category=owned").json()["items"]
     assert {row["siteVersion"] for row in work} == {1, 2}
+    assert {row["siteVersion"]: row["comparisonSiteId"] for row in work} == {1: None, 2: old["id"]}
+    assert all(row["sitePath"] == "/" for row in work)
     assert all(row["owned"] and row["preview"] for row in work)
     assert browser.get("/api/notifications/work?search=NO_MATCH_123").json()["items"] == []
     assert (
@@ -293,6 +295,8 @@ def test_versions_keep_html_assets_and_comments_with_the_original_build(sandbox_
         purge_sites(db)
         assert db.get(PublishedSiteFile, (old["id"], 1, "index.html")) is None
         assert db.get(PublishedSiteFile, (old["id"], 2, "index.html")) is not None
+    remaining = browser.get("/api/notifications/work?category=owned").json()["items"]
+    assert remaining and all(row["comparisonSiteId"] is None for row in remaining)
     _, _, reopened = open_site(browser, old)
     assert [row["version"] for row in reopened.json()["versions"]] == [2]
     assert browser.get(f"{threads}/{original['id']}").status_code == 200
@@ -400,7 +404,10 @@ def test_package_validation_and_static_html_routes(sandbox_api, project):
             "index.html": "<!doctype html><body><textarea>проверка </body></textarea></body>",
             "about.html": "<head><title>Страница</title></head><body>О проекте</body>",
             "__MACOSX/._about.html": "метаданные",
-            "guide/index.html": '<body><img src="../logo.svg">Руководство</body>',
+            "guide/index.html": (
+                '<body><img src="../logo.svg" srcset="data:image/png;base64,AAAA 1x, '
+                '/logo.svg 2x, ../logo.svg?v=3,4 3x">Руководство</body>'
+            ),
             "logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
         }
     )
@@ -412,10 +419,15 @@ def test_package_validation_and_static_html_routes(sandbox_api, project):
     assert "О проекте" in page.text
     assert page.text.startswith("<head><base ")
     assert browser.get(assets + "__MACOSX/._about.html").status_code == 404
-    guide, _, _ = open_site(browser, site, "/guide?p=1")
+    guide, guide_assets, _ = open_site(browser, site, "/guide?p=1")
     result = browser.get(guide, headers=ACCEPT)
     assert result.url.path == "/guide/"
     assert "Руководство" in result.text
+    assert (
+        f'srcset="data:image/png;base64,AAAA 1x, {guide_assets}logo.svg 2x, '
+        f'{guide_assets}logo.svg?v=3,4 3x"'
+    ) in result.text
+    assert browser.get(guide_assets + "logo.svg").is_success
 
 
 def test_sandbox_embeds_private_fonts_in_authorized_styles(sandbox_api, project):

@@ -433,3 +433,19 @@ test("показ блока работает в Storybook по ключу ист
     target,
   );
 });
+
+test("поиск сохраняет выделение при перерисовке списка", async ({
+  page,
+  context,
+}) => {
+  const { panel } = await openWidget(page, context);
+  const search = panel.getByRole("searchbox", { name: "Поиск комментариев" });
+  await search.fill("Старый текст");
+  await search.evaluate((input) => {
+    input.setSelectionRange(0, 6);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(search).toBeFocused();
+  await page.keyboard.insertText("Новый");
+  await expect(search).toHaveValue("Новый текст");
+});

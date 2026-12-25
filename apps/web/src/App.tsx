@@ -114,14 +114,6 @@ export function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const requestedProject = route.searchParams.get("project");
   const [projectSearch, setProjectSearch] = useState("");
-  const term = projectSearch.trim().toLocaleLowerCase();
-  const options = projects?.filter(
-    (item) =>
-      !term ||
-      [item.name, item.id, ...item.origins].some((value) =>
-        value.toLocaleLowerCase().includes(term),
-      ),
-  );
   const preferred = me ? savedProject(me.user.id) : null;
   const project = requestedProject
     ? projects?.find((item) => item.id === requestedProject)
@@ -284,16 +276,18 @@ export function App() {
       </a>
     );
   }
-  const noProject = <p className="workspace-empty">Нет доступных проектов.</p>;
-  return (
-    <div className="app-layout">
-      <a className="skip-link" href="#main-content">
-        К содержимому
-      </a>
-      <aside className="sidebar">
-        <a className="brand" href="/" translate="no">
-          <span className="brand-mark">n</span>Notemora
-        </a>
+  function renderProjectPicker(owner: boolean) {
+    const term = projectSearch.trim().toLocaleLowerCase();
+    const options = projects?.filter(
+      (item) =>
+        !term ||
+        [item.name, item.id, ...item.origins].some((value) =>
+          value.toLocaleLowerCase().includes(term),
+        ),
+    );
+    return (
+      <>
+        {" "}
         {projects && projects.length > 5 && (
           <input
             className="project-search"
@@ -334,7 +328,7 @@ export function App() {
               )}
             </label>
           )}
-          {me.user.owner && (
+          {owner && (
             <button
               type="button"
               className="add-project"
@@ -346,6 +340,122 @@ export function App() {
             </button>
           )}
         </div>
+      </>
+    );
+  }
+  function renderSection(me: Me, projects: Project[]) {
+    const noProject = (
+      <p className="workspace-empty">Нет доступных проектов.</p>
+    );
+    return (
+      <>
+        {tab === "threads" &&
+          (project ? (
+            <Discussions
+              key={projectId + scope}
+              project={project}
+              filters={scope}
+              userId={me.user.id}
+            />
+          ) : (
+            noProject
+          ))}
+        {tab === "work" && <MyWork key={projectId} projectId={projectId} />}
+        {tab === "sites" &&
+          (project ? (
+            <Sites
+              key={project.id}
+              project={project}
+              user={me.user}
+              discuss={(site) =>
+                openTab("threads", site.projectId, {
+                  source: "site",
+                  site: site.id,
+                })
+              }
+            />
+          ) : (
+            noProject
+          ))}
+        {tab === "projects" && (
+          <Projects
+            key={projectId + String(route.searchParams.get("create"))}
+            creating={route.searchParams.has("create") && me.user.owner}
+            finishCreate={() => {
+              history.replaceState(null, "", tabLink("projects", projectId));
+              setNavigation(location.href);
+            }}
+            project={project}
+            owner={me.user.owner}
+            reload={loadProjects}
+            onRemoved={() => {
+              setProjects(
+                (rows) => rows?.filter((row) => row.id !== projectId) ?? null,
+              );
+              if (location.href === navigation) {
+                history.replaceState(null, "", tabLink("projects", ""));
+                setNavigation(location.href);
+                setProjectSearch("");
+              }
+            }}
+            selectProject={(id) => openTab("projects", id)}
+
+            openGroups={() => openTab("groups")}
+          />
+        )}
+        {tab === "people" &&
+          (project && hasProjectPeople ? (
+            <ProjectPeople
+              key={project.id}
+              project={project}
+              currentUser={me.user}
+              inviteLink={
+                me.user.owner
+                  ? tabLink("accounts", project.id, { invite: "1" })
+                  : undefined
+              }
+            />
+          ) : project ? (
+            <p className="workspace-empty">Список доступен команде проекта.</p>
+          ) : (
+            noProject
+          ))}
+        {tab === "groups" &&
+          (canEditGroups ? (
+            <Groups />
+          ) : (
+            <p className="workspace-empty">
+              Нужны права администратора проекта.
+            </p>
+          ))}
+        {tab === "accounts" && me.user.owner && (
+          <Accounts
+            key={route.searchParams.get("invite") ?? ""}
+            project={project}
+            inviteOnOpen={route.searchParams.get("invite") === "1"}
+            currentUserId={me.user.id}
+          />
+        )}
+        {tab === "appearance" && (
+          <>
+            <Appearance />
+            <Sessions />
+          </>
+        )}
+        {tab === "tokens" && <Tokens projects={projects} />}
+      </>
+    );
+  }
+  return (
+    <div className="app-layout">
+      <a className="skip-link" href="#main-content">
+        К содержимому
+      </a>
+      <aside className="sidebar">
+        <a className="brand" href="/" translate="no">
+          <span className="brand-mark">n</span>Notemora
+        </a>
+        {renderProjectPicker(me.user.owner)}
         <nav aria-label="Разделы">
           {navItem("threads", undefined, undefined, "threads")}
           {navItem("work", undefined, undefined, "work")}
@@ -411,9 +521,19 @@ export function App() {
             Повторить загрузку
           </button>
         )}
-        <Suspense fallback={<p role="status">Загружаем раздел…</p>}>
+        <Suspense
+          fallback={
+            <p className="busy" role="status">
+              Загружаем раздел…
+            </p>
+          }
+        >
           {!projects ? (
-            !error && <p role="status">Загружаем проекты…</p>
+            !error && (
+              <p className="busy" role="status">
+                Загружаем проекты…
+              </p>
+            )
           ) : missingProject ? (
             <div className="workspace-empty">
               <h2>Проект недоступен</h2>
@@ -422,111 +542,7 @@ export function App() {
               </button>
             </div>
           ) : (
-            <>
-              {tab === "threads" &&
-                (project ? (
-                  <Discussions
-                    key={projectId + scope}
-                    project={project}
-                    filters={scope}
-                    userId={me.user.id}
-                  />
-                ) : (
-                  noProject
-                ))}
-              {tab === "work" && (
-                <MyWork key={projectId} projectId={projectId} />
-              )}
-              {tab === "sites" &&
-                (project ? (
-                  <Sites
-                    key={project.id}
-                    project={project}
-                    user={me.user}
-                    discuss={(site) =>
-                      openTab("threads", site.projectId, {
-                        source: "site",
-                        site: site.id,
-                      })
-                    }
-                  />
-                ) : (
-                  noProject
-                ))}
-              {tab === "projects" && (
-                <Projects
-                  key={projectId + String(route.searchParams.get("create"))}
-                  creating={route.searchParams.has("create") && me.user.owner}
-                  finishCreate={() => {
-                    history.replaceState(
-                      null,
-                      "",
-                      tabLink("projects", projectId),
-                    );
-                    setNavigation(location.href);
-                  }}
-                  project={project}
-                  owner={me.user.owner}
-                  reload={loadProjects}
-                  onRemoved={() => {
-                    setProjects(
-                      (rows) =>
-                        rows?.filter((row) => row.id !== projectId) ?? null,
-                    );
-                    if (location.href === navigation) {
-                      history.replaceState(null, "", tabLink("projects", ""));
-                      setNavigation(location.href);
-                      setProjectSearch("");
-                    }
-                  }}
-                  selectProject={(id) => openTab("projects", id)}
-
-                  openGroups={() => openTab("groups")}
-                />
-              )}
-              {tab === "people" &&
-                (project && hasProjectPeople ? (
-                  <ProjectPeople
-                    key={project.id}
-                    project={project}
-                    currentUser={me.user}
-                    inviteLink={
-                      me.user.owner
-                        ? tabLink("accounts", project.id, { invite: "1" })
-                        : undefined
-                    }
-                  />
-                ) : project ? (
-                  <p className="workspace-empty">
-                    Список доступен команде проекта.
-                  </p>
-                ) : (
-                  noProject
-                ))}
-              {tab === "groups" &&
-                (canEditGroups ? (
-                  <Groups />
-                ) : (
-                  <p className="workspace-empty">
-                    Нужны права администратора проекта.
-                  </p>
-                ))}
-              {tab === "accounts" && me.user.owner && (
-                <Accounts
-                  key={route.searchParams.get("invite") ?? ""}
-                  project={project}
-                  inviteOnOpen={route.searchParams.get("invite") === "1"}
-                  currentUserId={me.user.id}
-                />
-              )}
-              {tab === "appearance" && (
-                <>
-                  <Appearance />
-                  <Sessions />
-                </>
-              )}
-              {tab === "tokens" && <Tokens projects={projects} />}
-            </>
+            renderSection(me, projects)
           )}
         </Suspense>
       </main>

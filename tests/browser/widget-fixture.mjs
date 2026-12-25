@@ -7,6 +7,102 @@ import { expect } from "@playwright/test";
 export const origin = "http://127.0.0.1:5999";
 export const service = "https://review.example.test";
 
+/** Возвращает статические файлы кабинета, сохраняя проверку Referer при входе. */
+async function cabinetAsset(route, url) {
+  if (
+    [
+      "/manifest.webmanifest",
+      "/sw.js",
+      "/apple-touch-icon.png",
+      "/favicon.ico",
+      "/favicon.svg",
+    ].includes(url.pathname)
+  )
+    return {
+      path: fileURLToPath(
+        new URL("../../apps/web/dist" + url.pathname, import.meta.url),
+      ),
+    };
+  if (url.pathname === "/authorize") {
+    expect(await route.request().headerValue("referer")).toBeNull();
+  }
+  if (
+    url.pathname === "/authorize" ||
+    url.pathname === "/" ||
+    url.pathname.startsWith("/assets/")
+  ) {
+    const file = url.pathname.startsWith("/assets/")
+      ? url.pathname.slice(1)
+      : "index.html";
+    return {
+      path: fileURLToPath(
+        new URL(`../../apps/web/dist/${file}`, import.meta.url),
+      ),
+    };
+  }
+}
+
+/** Проверяет авторизацию перед чтением или изменением обсуждения. */
+function handleDiscussion(
+  route,
+  { dashboard, account, headers, existing, thread },
+) {
+  const request = route.request();
+  const url = new URL(request.url());
+  if (dashboard) {
+    expect(request.headers()["x-csrf-token"]).toBe(account.csrfToken);
+  } else {
+    expect(request.headers().authorization).toBe(
+      "Bearer synthetic-widget-token",
+    );
+    expect(request.headers().cookie).toBeUndefined();
+  }
+  if (request.method() === "GET" && url.pathname.endsWith("/threads")) {
+    return route.fulfill({
+      headers,
+      json: { threads: existing ? [thread] : [], nextCursor: null },
+    });
+  }
+  const status = /\/comments\/([^/]+)\/status$/.exec(url.pathname);
+  if (request.method() === "PUT" && status) {
+    const comment = thread.comments.find(({ id }) => id === status[1]);
+    const { mark, checked } = request.postDataJSON();
+    comment.status = checked ? mark : mark === "fixed" ? "open" : "fixed";
+    return route.fulfill({ headers, json: thread });
+  }
+  if (
+    request.method() === "POST" &&
+    url.pathname.endsWith(`/threads/${thread.id}/comments`)
+  ) {
+    const { body, parentCommentId } = request.postDataJSON();
+    expect(request.postDataJSON().attachmentIds).toEqual([]);
+    expect(request.postDataJSON().captureState).toBe("none");
+    expect(parentCommentId).toBe(thread.comments[0].id);
+    thread.comments.push({
+      ...thread.comments[0],
+      id: "comment-answer",
+      body,
+      parentCommentId,
+      captureState: "captured",
+      attachments: [
+        {
+          id: "legacy-reply",
+          width: 10,
+          height: 10,
+          size: 10,
+          contentType: "image/webp",
+          context: {},
+        },
+      ],
+      status: "open",
+    });
+    return route.fulfill({ status: 201, headers, json: thread });
+  }
+  throw new Error(
+    `Unexpected fixture request: ${request.method()} ${url.pathname}`,
+  );
+}
+
 async function mockService(
   context,
   {
@@ -74,6 +170,36 @@ async function mockService(
     },
   };
   let challenge;
+  function cabinetResponse(route, url) {
+    if (url.pathname === "/api/auth/me")
+      return dashboard ? { json: account } : { status: 401 };
+    if (url.pathname === "/api/auth/login") return { json: account };
+    if (url.pathname === "/api/projects")
+      return {
+        json: dashboard
+          ? [
+              {
+                id: "synthetic-ui",
+                name: "Доставка",
+                role: guest ? "guest" : "member",
+                origins: [origin],
+              },
+            ]
+          : [],
+      };
+    if (dashboard && url.pathname === "/api/projects/synthetic-ui/members")
+      return { json: [{ ...account.user, role: "member" }] };
+    if (dashboard && url.pathname === "/api/v1/projects/synthetic-ui/sites")
+      return { json: [] };
+    if (url.pathname === "/api/auth/authorize") {
+      expect(route.request().postDataJSON()).toMatchObject({
+        projectId: "synthetic-ui",
+        origin,
+        challenge,
+      });
+      return { json: { code: "synthetic-code" } };
+    }
+  }
   await context.route(`${service}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -84,66 +210,10 @@ async function mockService(
       expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
     }
     if (cabinet || dashboard) {
-      if (
-        [
-          "/manifest.webmanifest",
-          "/sw.js",
-          "/apple-touch-icon.png",
-          "/favicon.ico",
-          "/favicon.svg",
-        ].includes(url.pathname)
-      )
-        return route.fulfill({
-          path: fileURLToPath(
-            new URL("../../apps/web/dist" + url.pathname, import.meta.url),
-          ),
-        });
-      if (url.pathname === "/authorize") {
-        expect(await request.headerValue("referer")).toBeNull();
-      }
-      if (
-        url.pathname === "/authorize" ||
-        url.pathname === "/" ||
-        url.pathname.startsWith("/assets/")
-      ) {
-        const file = url.pathname.startsWith("/assets/")
-          ? url.pathname.slice(1)
-          : "index.html";
-        return route.fulfill({
-          path: fileURLToPath(
-            new URL(`../../apps/web/dist/${file}`, import.meta.url),
-          ),
-        });
-      }
-      if (url.pathname === "/api/auth/me")
-        return route.fulfill(dashboard ? { json: account } : { status: 401 });
-      if (url.pathname === "/api/auth/login")
-        return route.fulfill({ json: account });
-      if (url.pathname === "/api/projects")
-        return route.fulfill({
-          json: dashboard
-            ? [
-                {
-                  id: "synthetic-ui",
-                  name: "Доставка",
-                  role: guest ? "guest" : "member",
-                  origins: [origin],
-                },
-              ]
-            : [],
-        });
-      if (dashboard && url.pathname === "/api/projects/synthetic-ui/members")
-        return route.fulfill({ json: [{ ...account.user, role: "member" }] });
-      if (dashboard && url.pathname === "/api/v1/projects/synthetic-ui/sites")
-        return route.fulfill({ json: [] });
-      if (url.pathname === "/api/auth/authorize") {
-        expect(request.postDataJSON()).toMatchObject({
-          projectId: "synthetic-ui",
-          origin,
-          challenge,
-        });
-        return route.fulfill({ json: { code: "synthetic-code" } });
-      }
+      const asset = await cabinetAsset(route, url);
+      if (asset) return route.fulfill(asset);
+      const response = cabinetResponse(route, url);
+      if (response) return route.fulfill(response);
     }
     if (url.pathname === "/authorize") {
       return route.fulfill({
@@ -184,58 +254,13 @@ async function mockService(
         },
       });
     }
-    if (dashboard) {
-      expect(request.headers()["x-csrf-token"]).toBe(account.csrfToken);
-    } else {
-      expect(request.headers().authorization).toBe(
-        "Bearer synthetic-widget-token",
-      );
-      expect(request.headers().cookie).toBeUndefined();
-    }
-    if (request.method() === "GET" && url.pathname.endsWith("/threads")) {
-      return route.fulfill({
-        headers,
-        json: { threads: existing ? [thread] : [], nextCursor: null },
-      });
-    }
-    const status = /\/comments\/([^/]+)\/status$/.exec(url.pathname);
-    if (request.method() === "PUT" && status) {
-      const comment = thread.comments.find(({ id }) => id === status[1]);
-      const { mark, checked } = request.postDataJSON();
-      comment.status = checked ? mark : mark === "fixed" ? "open" : "fixed";
-      return route.fulfill({ headers, json: thread });
-    }
-    if (
-      request.method() === "POST" &&
-      url.pathname.endsWith(`/threads/${thread.id}/comments`)
-    ) {
-      const { body, parentCommentId } = request.postDataJSON();
-      expect(request.postDataJSON().attachmentIds).toEqual([]);
-      expect(request.postDataJSON().captureState).toBe("none");
-      expect(parentCommentId).toBe(thread.comments[0].id);
-      thread.comments.push({
-        ...thread.comments[0],
-        id: "comment-answer",
-        body,
-        parentCommentId,
-        captureState: "captured",
-        attachments: [
-          {
-            id: "legacy-reply",
-            width: 10,
-            height: 10,
-            size: 10,
-            contentType: "image/webp",
-            context: {},
-          },
-        ],
-        status: "open",
-      });
-      return route.fulfill({ status: 201, headers, json: thread });
-    }
-    throw new Error(
-      `Unexpected fixture request: ${request.method()} ${url.pathname}`,
-    );
+    return handleDiscussion(route, {
+      dashboard,
+      account,
+      headers,
+      existing,
+      thread,
+    });
   });
 }
 

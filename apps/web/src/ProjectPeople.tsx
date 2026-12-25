@@ -108,7 +108,9 @@ export default function ProjectPeople({
         </>
       )}
       {!roster.data && !roster.error && (
-        <p role="status">Загружаем участников…</p>
+        <p className="busy" role="status">
+          Загружаем участников…
+        </p>
       )}
       {people && !people.length && (
         <Empty
@@ -213,6 +215,7 @@ export default function ProjectPeople({
             )}
             {error && <Notice>{error}</Notice>}
             <button
+              aria-busy={busy}
               disabled={busy}
               className={
                 task.mode === "remove" ? "danger full" : "primary full"

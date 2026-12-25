@@ -1,13 +1,18 @@
-import { useEffect, useState } from "react";
+import {
+  OffsetNavigation,
+  useOffsetHistory,
+  nextOffsetSchema,
+} from "./OffsetNavigation";
+import { useCollection } from "./useCollection";
+import { useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod/mini";
 import { date, message, request, siteReviewSchema } from "./api";
-import type { SiteReview } from "./api";
 import { CopyButton, Modal, Notice } from "./ui";
 
 const pageSchema = z.object({
   items: z.array(siteReviewSchema),
-  nextOffset: z.nullable(z.number()),
+  nextOffset: nextOffsetSchema,
 });
 
 export function SiteReviews({
@@ -30,67 +35,26 @@ export function SiteReviews({
   refresh: () => Promise<void>;
 }) {
   const base = "/v1/projects/" + projectId + "/reviews";
-  const [page, setPage] = useState<z.infer<typeof pageSchema>>();
-  const [offset, setOffset] = useState(0);
-  const [review, setReview] = useState<SiteReview>();
-  const [version, setVersion] = useState(0);
+  const pages = useOffsetHistory();
+  const query = new URLSearchParams({
+    archived: String(archived),
+    offset: String(pages.offset),
+  });
+  if (siteId) query.set("siteId", siteId);
+  const list = useCollection(base + "?" + query, pageSchema, { onFocus: true });
+  const detail = useCollection(
+    reviewId ? base + "/" + reviewId : null,
+    siteReviewSchema,
+    { onFocus: true, interval: 30000 },
+  );
+  const current = detail.data;
+  const page = list.data;
   const [error, setError] = useState("");
   const [action, setAction] = useState<"rename" | "close">();
   const [busy, setBusy] = useState(false);
-  const current = review?.id === reviewId ? review : undefined;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const query = new URLSearchParams({
-      archived: String(archived),
-      offset: String(offset),
-    });
-    if (siteId) query.set("siteId", siteId);
-    const load = () => {
-      if (document.hidden) return;
-      void request(base + "?" + query, pageSchema, {
-        signal: controller.signal,
-      })
-        .then(setPage)
-        .catch((error) => {
-          if (!controller.signal.aborted) setError(message(error));
-        });
-    };
-    load();
-    window.addEventListener("focus", load);
-    return () => {
-      controller.abort();
-      window.removeEventListener("focus", load);
-    };
-  }, [base, siteId, archived, offset, version]);
-
-  useEffect(() => {
-    if (!reviewId) return;
-    const controller = new AbortController();
-    const load = () => {
-      if (document.hidden) return;
-      void request(base + "/" + reviewId, siteReviewSchema, {
-        signal: controller.signal,
-      })
-        .then(setReview)
-        .catch((error) => {
-          if (!controller.signal.aborted) setError(message(error));
-        });
-    };
-    load();
-    window.addEventListener("focus", load);
-    const interval = window.setInterval(load, 30000);
-    return () => {
-      controller.abort();
-      window.removeEventListener("focus", load);
-      window.clearInterval(interval);
-    };
-  }, [base, reviewId]);
-
   function changeArchive(value: boolean) {
     setArchived(value);
-    setOffset(0);
-    setPage(undefined);
+    pages.reset();
     setError("");
     select("");
   }
@@ -109,13 +73,13 @@ export function SiteReviews({
           ? { method: "POST" }
           : { method: "PATCH", body: { name } },
       );
-      setReview(updated);
+      detail.replace(updated);
       if (action === "close") {
         setArchived(true);
-        setOffset(0);
+        pages.reset();
         await refresh();
       }
-      setVersion((value) => value + 1);
+      list.reload();
       setAction(undefined);
     } catch (error) {
       setError(message(error));
@@ -124,6 +88,7 @@ export function SiteReviews({
     }
   }
 
+  const notice = error || detail.error || list.error;
   const items = page?.items ?? [];
   const link = new URL("/", location.origin);
   link.searchParams.set("project", projectId);
@@ -162,15 +127,13 @@ export function SiteReviews({
             </option>
           ))}
         </select>
-        {offset > 0 && (
-          <button onClick={() => setOffset(Math.max(0, offset - 100))}>
-            Назад
-          </button>
-        )}
-        {page?.nextOffset != null && (
-          <button onClick={() => setOffset(page.nextOffset ?? 0)}>Далее</button>
-        )}
+        <OffsetNavigation pages={pages} next={page?.nextOffset} />
       </div>
+      {!notice && (!page || (reviewId && !current)) && (
+        <p className="busy" role="status">
+          Загружаем проверки…
+        </p>
+      )}
       {current && (
         <>
           <h2>{current.name}</h2>
@@ -204,7 +167,7 @@ export function SiteReviews({
           </div>
         </>
       )}
-      {error && !action && <Notice>{error}</Notice>}
+      {notice && !action && <Notice>{notice}</Notice>}
       {action && current && (
         <Modal
           title={
@@ -233,7 +196,7 @@ export function SiteReviews({
               </p>
             )}
             {error && <Notice>{error}</Notice>}
-            <button className="primary" disabled={busy}>
+            <button className="primary" aria-busy={busy} disabled={busy}>
               {action === "close" ? "Закрыть проверку" : "Сохранить"}
             </button>
           </form>

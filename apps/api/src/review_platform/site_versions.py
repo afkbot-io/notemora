@@ -7,7 +7,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .models import PublishedSite, PublishedSiteVersion
+from .models import PublishedSite, PublishedSiteVersion, Thread
 from .sites import SITE_TTL
 
 
@@ -42,4 +42,24 @@ def available_versions(
             )
             .order_by(PublishedSiteVersion.version.desc())
         )
+    )
+
+
+def comparison_site_id(now: datetime):
+    """Связывает обсуждение с действующим сайтом, если предыдущая сборка ещё доступна."""
+    return (
+        select(PublishedSite.id)
+        .join(PublishedSiteVersion, PublishedSiteVersion.site_id == PublishedSite.id)
+        .where(
+            Thread.surface == "site",
+            Thread.site_version > 1,
+            PublishedSite.id == Thread.context["siteId"].as_string(),
+            PublishedSite.project_id == Thread.project_id,
+            PublishedSite.version >= Thread.site_version,
+            or_(PublishedSite.expires_at.is_(None), PublishedSite.expires_at > now),
+            PublishedSiteVersion.version == Thread.site_version - 1,
+            PublishedSiteVersion.published_at > now - SITE_TTL,
+        )
+        .correlate(Thread)
+        .scalar_subquery()
     )

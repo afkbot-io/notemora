@@ -92,7 +92,9 @@ export function ProjectGroups({
         </>
       )}
       {!catalog.data && !catalog.error && (
-        <p role="status">Загружаем группы…</p>
+        <p className="busy" role="status">
+          Загружаем группы…
+        </p>
       )}
       {feedback && (
         <p className="workspace-feedback" role="status">
@@ -173,6 +175,7 @@ export function ProjectGroups({
             )}
             {error && <Notice>{error}</Notice>}
             <button
+              aria-busy={busy}
               disabled={busy}
               className={
                 task.mode === "remove" ? "danger full" : "primary full"

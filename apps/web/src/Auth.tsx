@@ -128,6 +128,7 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
             {error && <Notice>{error}</Notice>}
             <button
               className="primary full"
+              aria-busy={busy}
               disabled={busy || (activating && !activation.current)}
             >
               {busy
@@ -142,7 +143,13 @@ export function SignIn({ complete }: { complete: (me: Me) => void }) {
         )}
         {!activating &&
           keycloak === null &&
-          (error ? <Notice>{error}</Notice> : <p role="status">Загрузка…</p>)}
+          (error ? (
+            <Notice>{error}</Notice>
+          ) : (
+            <p className="busy" role="status">
+              Загрузка…
+            </p>
+          ))}
         {keycloak && !activating && !linking && (
           <a
             className="action-link primary full"

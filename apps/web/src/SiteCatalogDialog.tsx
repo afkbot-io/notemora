@@ -109,7 +109,9 @@ function OwnerField({
     return error ? (
       <Notice>{error}</Notice>
     ) : (
-      <p role="status">Загружаем участников…</p>
+      <p className="busy" role="status">
+        Загружаем участников…
+      </p>
     );
   return (
     <>
@@ -166,12 +168,14 @@ function ArchiveField() {
 }
 
 function DurationField({ site }: { site?: Site }) {
-  const [permanent, setPermanent] = useState(site?.durationDays === 0);
+  const [permanent, setPermanent] = useState(site?.expiresAt === null);
   return (
     <div className="duration-field">
       {site && (
         <p>
-          {site.name} ·{" "}
+          <span className="duration-name" title={site.name}>
+            {site.name}
+          </span>
           {site.expiresAt
             ? "До " + new Date(site.expiresAt).toLocaleString("ru-RU")
             : "Сейчас бессрочно"}
@@ -202,9 +206,9 @@ function DurationField({ site }: { site?: Site }) {
       )}
       <p className="muted small">
         {permanent
-          ? "Текущая версия доступна до снятия с публикации."
-          : `От 1 до ${maxDurationDays} дней с момента сохранения. Каждая новая сборка запускает срок заново.`}{" "}
-        Сроки старых версий и комментариев не продлеваются.
+          ? "До снятия с публикации."
+          : `От 1 до ${maxDurationDays} дней. Новая версия запускает срок заново.`}{" "}
+        Сроки прошлых версий и комментариев сохраняются.
       </p>
     </div>
   );
@@ -311,10 +315,10 @@ export function CatalogDialog({
           {task.kind === "share" && (
             <p>
               {task.site.publicUrl
-                ? "Старая ссылка перестанет работать. Повторное включение создаст новую."
-                : "Любой, у кого есть ссылка, сможет без входа открыть и скачать файлы текущей и последующих версий сайта «" +
+                ? "Ссылка перестанет работать. При включении вы получите новую."
+                : "По ссылке любой сможет без входа открыть и скачать текущую и будущие версии сайта «" +
                   task.site.name +
-                  "». Обсуждения останутся приватными. Проверьте содержимое сборки перед публикацией."}
+                  "». Обсуждения останутся приватными."}
             </p>
           )}
           {existing?.publicUrl && (
@@ -336,7 +340,10 @@ export function CatalogDialog({
               user={user}
             />
           ) : (
-            <button className={(destructive ? "danger" : "primary") + " full"}>
+            <button
+              aria-busy={busy}
+              className={(destructive ? "danger" : "primary") + " full"}
+            >
               {busy
                 ? "Сохраняем…"
                 : task.kind === "publish"

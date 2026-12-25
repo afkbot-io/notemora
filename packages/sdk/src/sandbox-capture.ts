@@ -106,6 +106,8 @@ async function drawViewport(
       height,
       style: {
         overflow: "visible",
+        // Сохраняем раскладку узкого экрана, включая выступающие за него элементы.
+        width: `${Math.min(width, innerWidth)}px`,
         height: `${Math.max(height, root.scrollHeight)}px`,
       },
       filter: includeInSnapshot,

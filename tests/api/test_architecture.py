@@ -109,3 +109,45 @@ def test_runtime_has_no_fixed_project_identifiers():
         for path in folder.rglob("*"):
             if path.suffix in {".ts", ".tsx", ".py"}:
                 assert not identifier.search(path.read_text(encoding="utf-8")), path
+
+
+def test_html_rewriting_branch_budget():
+    """Ограничивает число развилок одной операции преобразования недоверенного HTML."""
+    tree = ast.parse((API / "site_documents.py").read_text())
+    for func in ast.walk(tree):
+        if isinstance(func, ast.FunctionDef):
+            branches = sum(
+                isinstance(node, (ast.If, ast.IfExp, ast.For, ast.While, ast.ExceptHandler))
+                for node in ast.walk(func)
+            )
+            assert branches <= 12, (func.name, branches)
+
+
+def test_server_branch_budget():
+    """Ограничивает сложность ветвлений API и автономного MCP с учётом логических связок."""
+    decisions = (
+        ast.If,
+        ast.IfExp,
+        ast.For,
+        ast.AsyncFor,
+        ast.While,
+        ast.ExceptHandler,
+        ast.comprehension,
+        ast.match_case,
+    )
+    violations = []
+    for root in (API, ROOT / "packages/mcp/src"):
+        for path in root.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                count = sum(
+                    len(node.values) - 1
+                    if isinstance(node, ast.BoolOp)
+                    else int(isinstance(node, decisions))
+                    for node in ast.walk(fn)
+                )
+                if count > 20:
+                    violations.append((path.name, fn.name, count))
+    assert not violations

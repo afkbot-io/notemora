@@ -10,13 +10,18 @@ from sqlalchemy.orm import Session
 from .auth import Principal, authenticate, cabinet, db_session, require_scope
 from .group_access import effective_memberships
 from .models import Comment, Project, PublishedSite, ReviewNotification, Thread
+from .site_versions import comparison_site_id
 from .text_search import search_pattern, search_text
 from .time import utcnow
+
+WORK_PAGE_SIZE = 50
+PREVIEW_LENGTH = 180
 
 router = APIRouter(prefix="/api/notifications")
 
 
-def visible_notifications(principal: Principal):
+def visible_notifications(principal: Principal, project_id: UUID | None = None):
+    """Отбирает события по доступным проектам до группировки и подсчёта."""
     notification = ReviewNotification
     query = (
         select(notification, Thread, Project.name)
@@ -31,6 +36,10 @@ def visible_notifications(principal: Principal):
             ),
         )
     )
+    if project_id is not None:
+        query = query.where(Thread.project_id == str(project_id))
+    if principal.limits_projects:
+        query = query.where(Thread.project_id.in_(principal.credential.project_ids))
     if not principal.user.owner:
         memberships = effective_memberships.c
         query = query.where(
@@ -48,9 +57,7 @@ def notifications(
     principal: Principal = Depends(cabinet),
     db: Session = Depends(db_session),
 ):
-    query = visible_notifications(principal)
-    if project_id is not None:
-        query = query.where(Thread.project_id == str(project_id))
+    query = visible_notifications(principal, project_id)
     return [
         {
             "id": notification.id,
@@ -112,7 +119,7 @@ def my_work(
     user_id = principal.user.id
     now = utcnow()
     events = (
-        visible_notifications(principal)
+        visible_notifications(principal, project_id)
         .with_only_columns(
             ReviewNotification.thread_id.label("thread_id"),
             func.count().filter(ReviewNotification.read_at.is_(None)).label("unread"),
@@ -129,7 +136,7 @@ def my_work(
     )
     # Одна выборка обеспечивает совпадение даты и текста даже при равных датах.
     last = (
-        live.with_only_columns(Comment.created_at, func.left(Comment.body, 180).label("preview"))
+        live.with_only_columns(Comment.created_at, Comment.body)
         .order_by(Comment.created_at.desc(), Comment.id.desc())
         .limit(1)
         .lateral()
@@ -145,15 +152,27 @@ def my_work(
     latest = func.greatest(last.c.created_at, events.c.last_event)
     query = (
         select(
-            Thread,
-            Project.name,
-            participated,
-            events.c.mentioned,
-            events.c.unread,
-            latest,
-            owned,
-            last.c.preview,
+            Thread.id.label("threadId"),
+            Thread.project_id.label("projectId"),
+            Project.name.label("projectName"),
+            func.coalesce(
+                func.nullif(Thread.anchor["label"].as_string(), ""),
+                Thread.context["pageTitle"].as_string(),
+            ).label("title"),
+            Thread.context["siteName"].as_string().label("siteName"),
+            Thread.site_version.label("siteVersion"),
+            comparison_site_id(now).label("comparisonSiteId"),
+            Thread.context["sitePath"].as_string().label("sitePath"),
+            Thread.review_id.label("reviewId"),
+            func.coalesce(assigned, False).label("assigned"),
+            owned.label("owned"),
+            func.left(last.c.body, PREVIEW_LENGTH).label("preview"),
+            participated.label("participated"),
+            func.coalesce(events.c.mentioned, False).label("mentioned"),
+            func.coalesce(events.c.unread, 0).label("unread"),
+            latest.label("latest"),
         )
+        .select_from(Thread)
         .join(Project, Project.id == Thread.project_id)
         .join(last, true())
         .outerjoin(events, events.c.thread_id == Thread.id)
@@ -190,30 +209,16 @@ def my_work(
             "unread": events.c.unread > 0,
         }[category]
     )
-    rows = db.execute(
-        query.order_by(latest.desc(), Thread.id.desc()).offset(offset).limit(51)
-    ).all()
+    rows = (
+        db.execute(
+            query.order_by(latest.desc(), Thread.id.desc()).offset(offset).limit(WORK_PAGE_SIZE + 1)
+        )
+        .mappings()
+        .all()
+    )
     return {
-        "nextOffset": offset + 50 if len(rows) > 50 else None,
-        "items": [
-            {
-                "threadId": thread.id,
-                "projectId": thread.project_id,
-                "projectName": name,
-                "title": thread.anchor.get("label") or thread.context["pageTitle"],
-                "siteName": thread.context.get("siteName"),
-                "siteVersion": thread.site_version,
-                "reviewId": thread.review_id,
-                "assigned": thread.assignee_id == user_id,
-                "owned": is_owner,
-                "preview": preview,
-                "participated": participated,
-                "mentioned": bool(mentioned),
-                "unread": unread or 0,
-                "latest": date,
-            }
-            for thread, name, participated, mentioned, unread, date, is_owner, preview in rows[:50]
-        ],
+        "nextOffset": offset + WORK_PAGE_SIZE if len(rows) > WORK_PAGE_SIZE else None,
+        "items": [dict(row) for row in rows[:WORK_PAGE_SIZE]],
     }
 
 

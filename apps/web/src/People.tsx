@@ -163,7 +163,9 @@ export function People({
         </>
       )}
       {!accounts.data && !accounts.error && (
-        <p role="status">Загружаем аккаунты…</p>
+        <p className="busy" role="status">
+          Загружаем аккаунты…
+        </p>
       )}
       {users?.length === 0 && (
         <Empty
@@ -245,7 +247,7 @@ export function People({
             )}
             <p className="muted small">Скопируйте ссылку после создания.</p>
             {error && <Notice>{error}</Notice>}
-            <button className="primary full" disabled={busy}>
+            <button className="primary full" aria-busy={busy} disabled={busy}>
               Создать приглашение
             </button>
           </form>
@@ -281,7 +283,7 @@ export function People({
               проектам.
             </p>
             {error && <Notice>{error}</Notice>}
-            <button className="primary full" disabled={busy}>
+            <button className="primary full" aria-busy={busy} disabled={busy}>
               Сохранить роль
             </button>
           </form>

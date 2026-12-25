@@ -122,7 +122,11 @@ export function ParticipantGroups() {
           <button onClick={groups.reload}>Повторить</button>
         </>
       )}
-      {!groups.data && !groups.error && <p role="status">Загружаем группы…</p>}
+      {!groups.data && !groups.error && (
+        <p className="busy" role="status">
+          Загружаем группы…
+        </p>
+      )}
       {feedback && (
         <p className="workspace-feedback" role="status">
           {feedback}
@@ -197,7 +201,9 @@ export function ParticipantGroups() {
                 </>
               )}
               {!roster.data && !roster.error && (
-                <p role="status">Загружаем участников…</p>
+                <p className="busy" role="status">
+                  Загружаем участников…
+                </p>
               )}
               {roster.data?.length === 0 && (
                 <p className="muted">В группе пока нет участников.</p>
@@ -304,6 +310,7 @@ export function ParticipantGroups() {
                   ? "danger"
                   : "primary") + " full"
               }
+              aria-busy={busy}
               disabled={busy}
             >
               {task.kind === "create"

@@ -161,107 +161,125 @@ export function Sites({
       drag.type === "folder" ? "Папка перемещена." : "Сайт перемещён.",
     );
   }
+  function publish(
+    data: FormData,
+    destination: string | null,
+    existing?: Site,
+  ) {
+    const file = data.get("file");
+    if (
+      !(file instanceof File) ||
+      !file.name.toLowerCase().endsWith(".zip") ||
+      !file.size
+    ) {
+      setError("Выберите непустой ZIP-архив готового сайта.");
+      return;
+    }
+    if (file.size > maxArchiveMiB * 1024 * 1024) {
+      setError(`Архив должен быть не больше ${maxArchiveMiB} МиБ.`);
+      return;
+    }
+    data.delete("folder");
+    if (!existing && destination) data.set("folderId", destination);
+    data.set("spa", data.has("spa") ? "true" : "false");
+    void mutate(
+      async () => {
+        saveSite(
+          await request(
+            existing ? `${sitePath}/${existing.id}` : sitePath,
+            siteSchema,
+            {
+              method: existing ? "PUT" : "POST",
+              body: data,
+            },
+          ),
+        );
+        if (!existing)
+          setPicked(destination ?? (selected === allSites ? allSites : null));
+        setSearch("");
+        setOwnerFilter("");
+      },
+      existing ? "Версия обновлена. Ссылка сохранена." : "Сайт опубликован.",
+    );
+  }
+
+  function patchSite(
+    site: Site,
+    body:
+      | { public: boolean }
+      | { durationDays: number }
+      | { ownerId: string | null },
+    notice: string,
+  ) {
+    return mutate(async () => {
+      saveSite(
+        await request(sitePath + "/" + site.id, siteSchema, {
+          method: "PATCH",
+          body,
+        }),
+      );
+    }, notice);
+  }
+  function saveFolderName(
+    name: FormDataEntryValue | null,
+    destination: string | null,
+    existing?: SiteFolder,
+  ) {
+    void mutate(
+      async () => {
+        const folder = await request(
+          existing ? `${folderPath}/${existing.id}` : folderPath,
+          siteFolderSchema,
+          {
+            method: existing ? "PATCH" : "POST",
+            body: existing ? { name } : { name, parentId: destination },
+          },
+        );
+        saveFolder(folder);
+        if (!existing) setPicked(folder.id);
+      },
+      existing ? "Папка переименована." : "Папка создана.",
+    );
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!task) return;
     const data = new FormData(event.currentTarget);
     const destination = String(data.get("folder") ?? "") || null;
     if (task.kind === "publish") {
-      const file = data.get("file");
-      if (
-        !(file instanceof File) ||
-        !file.name.toLowerCase().endsWith(".zip") ||
-        !file.size
-      ) {
-        setError("Выберите непустой ZIP-архив готового сайта.");
-        return;
-      }
-      if (file.size > maxArchiveMiB * 1024 * 1024) {
-        setError(`Архив должен быть не больше ${maxArchiveMiB} МиБ.`);
-        return;
-      }
-      const existing = task.site;
-      data.delete("folder");
-      if (!existing && destination) data.set("folderId", destination);
-      data.set("spa", data.has("spa") ? "true" : "false");
-      void mutate(
-        async () => {
-          saveSite(
-            await request(
-              existing ? `${sitePath}/${existing.id}` : sitePath,
-              siteSchema,
-              {
-                method: existing ? "PUT" : "POST",
-                body: data,
-              },
-            ),
-          );
-          if (!existing)
-            setPicked(destination ?? (selected === allSites ? allSites : null));
-          setSearch("");
-          setOwnerFilter("");
-        },
-        existing ? "Версия обновлена. Ссылка сохранена." : "Сайт опубликован.",
-      );
+      publish(data, destination, task.site);
     } else if (task.kind === "new-folder" || task.kind === "rename-folder") {
-      const existing = task.kind === "rename-folder" ? task.folder : undefined;
-      const name = data.get("name");
-      void mutate(
-        async () => {
-          const folder = await request(
-            existing ? `${folderPath}/${existing.id}` : folderPath,
-            siteFolderSchema,
-            {
-              method: existing ? "PATCH" : "POST",
-              body: existing ? { name } : { name, parentId: destination },
-            },
-          );
-          saveFolder(folder);
-          if (!existing) setPicked(folder.id);
-        },
-        existing ? "Папка переименована." : "Папка создана.",
+      saveFolderName(
+        data.get("name"),
+        destination,
+        task.kind === "rename-folder" ? task.folder : undefined,
       );
     } else if (task.kind === "move-folder") {
       void move({ type: "folder", id: task.folder.id }, destination);
     } else if (task.kind === "move-site") {
       void move({ type: "site", id: task.site.id }, destination);
     } else if (task.kind === "share") {
-      void mutate(
-        async () => {
-          saveSite(
-            await request(sitePath + "/" + task.site.id, siteSchema, {
-              method: "PATCH",
-              body: { public: !task.site.publicUrl },
-            }),
-          );
-        },
+      void patchSite(
+        task.site,
+        { public: !task.site.publicUrl },
         task.site.publicUrl
           ? "Публичная ссылка отключена."
           : "Публичная ссылка включена. Скопируйте её на карточке.",
       );
     } else if (task.kind === "duration") {
-      void mutate(async () => {
-        saveSite(
-          await request(`${sitePath}/${task.site.id}`, siteSchema, {
-            method: "PATCH",
-            body: { durationDays: Number(data.get("durationDays")) },
-          }),
-        );
-      }, "Срок публикации изменён.");
+      void patchSite(
+        task.site,
+        { durationDays: Number(data.get("durationDays")) },
+        "Срок публикации изменён.",
+      );
     } else if (task.kind === "owner") {
       const ownerId = String(data.get("owner") ?? "") || null;
       if (ownerId === (task.site.owner?.id ?? null)) {
         setTask(undefined);
         return;
       }
-      void mutate(async () => {
-        saveSite(
-          await request(`${sitePath}/${task.site.id}`, siteSchema, {
-            method: "PATCH",
-            body: { ownerId },
-          }),
-        );
-      }, "Владелец обновлён.");
+      void patchSite(task.site, { ownerId }, "Владелец обновлён.");
     } else if (task.kind === "unpublish") {
       void mutate(async () => {
         await request(`${sitePath}/${task.site.id}`, z.undefined(), {
@@ -308,7 +326,9 @@ export function Sites({
         </button>
       </>
     ) : (
-      <p role="status">Загружаем сайты…</p>
+      <p className="busy" role="status">
+        Загружаем сайты…
+      </p>
     );
 
   return (
