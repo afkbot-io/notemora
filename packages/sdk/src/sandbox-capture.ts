@@ -3,14 +3,29 @@ import { toSvg } from "html-to-image";
 const privateElements =
   "input, textarea, select, [contenteditable], [data-review-private], [data-review-widget]";
 
-function includeInSnapshot(node: HTMLElement): boolean {
+type CaptureMode = "comment" | "comparison";
+
+function includeInSnapshot(node: HTMLElement, mode: CaptureMode): boolean {
   if (!(node instanceof Element)) return true;
   if (
     node.matches(
-      `${privateElements}, head, script, style, link, template, iframe, object, embed, video, canvas`,
+      `${privateElements}, head, script, style, link, template, iframe, object, embed, video`,
     )
   )
     return false;
+
+  if (node instanceof HTMLCanvasElement) {
+    if (
+      mode !== "comparison" ||
+      !node.width ||
+      !node.height ||
+      !node.getClientRects().length
+    )
+      return false;
+    if (node.width * node.height > 16_000_000)
+      throw new Error("Слишком большой холст для сравнения");
+    return true;
+  }
 
   // SVG клонируется целиком. Исключаем приватные узлы и ссылки на внешние определения.
   return (
@@ -87,6 +102,47 @@ function measureTarget(
   }
 }
 
+/** WebKit декодирует вложенные PNG после первого рисования SVG.
+ * Проверяем уменьшенную копию, не читая миллионы пикселей каждый кадр. */
+function drawImageFrame(
+  image: HTMLImageElement,
+  destination: CanvasRenderingContext2D,
+) {
+  const { canvas } = destination;
+  destination.fillStyle = "#fff";
+  destination.fillRect(0, 0, canvas.width, canvas.height);
+  destination.drawImage(image, 0, 0, canvas.width, canvas.height);
+}
+
+/** Сравниваем миниатюры после отрисовки в итоговом масштабе. */
+async function waitForImages(
+  image: HTMLImageElement,
+  destination: CanvasRenderingContext2D,
+  signal: AbortSignal,
+) {
+  const sample = document.createElement("canvas");
+  sample.width = 96;
+  sample.height = 192;
+  const ctx = sample.getContext("2d", { willReadFrequently: true });
+  if (!ctx) throw new Error("Снимок страницы недоступен");
+  let previous: Uint8ClampedArray | undefined;
+  let stable = 0;
+  for (let frame = 0; frame < 16; frame++) {
+    signal.throwIfAborted();
+    const { canvas } = destination;
+    drawImageFrame(image, destination);
+    ctx.drawImage(canvas, 0, 0, sample.width, sample.height);
+    const pixels = ctx.getImageData(0, 0, sample.width, sample.height).data;
+    const last = previous;
+    stable =
+      last && pixels.every((value, i) => value === last[i]) ? stable + 1 : 0;
+    if (stable >= 3) return;
+    previous = pixels;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+  throw new Error("Снимок страницы ещё меняется");
+}
+
 async function drawViewport(
   root: HTMLElement,
   width: number,
@@ -96,6 +152,7 @@ async function drawViewport(
   pixelRatio: number,
   target: Element | null,
   signal: AbortSignal,
+  mode: CaptureMode,
 ): Promise<SandboxCapture> {
   const marker = `data-review-capture-${crypto.randomUUID()}`;
   target?.setAttribute(marker, "");
@@ -110,7 +167,7 @@ async function drawViewport(
         width: `${Math.min(width, innerWidth)}px`,
         height: `${Math.max(height, root.scrollHeight)}px`,
       },
-      filter: includeInSnapshot,
+      filter: (node) => includeInSnapshot(node, mode),
       skipFonts: true,
       includeQueryParams: true,
       fetchRequestInit: { credentials: "omit", signal },
@@ -156,9 +213,11 @@ async function drawViewport(
   canvas.height = height * scale;
   const context = canvas.getContext("2d", { alpha: false });
   if (!context) throw new Error("Снимок страницы недоступен");
-  context.fillStyle = "#fff";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  if (mode === "comparison" && content.querySelector('img[src^="data:"]')) {
+    await waitForImages(image, context, signal);
+  } else {
+    drawImageFrame(image, context);
+  }
   const maskWidth = Math.min(width, canvas.width);
   const maskHeight = Math.min(height, canvas.height);
   const rect = outline && measureTarget(outline, maskWidth, maskHeight);
@@ -183,9 +242,11 @@ export async function renderSandbox(
   y: number,
   pixelRatio: number,
   target: Element | null,
+  mode: CaptureMode = "comment",
 ): Promise<SandboxCapture> {
   const root = document.documentElement;
-  if (!includeInSnapshot(root)) throw new Error("Снимок страницы отключён");
+  if (!includeInSnapshot(root, mode))
+    throw new Error("Снимок страницы отключён");
   const deadline = AbortSignal.timeout(6000);
   const timeout = new Promise<never>((_, reject) => {
     deadline.addEventListener("abort", () => reject(deadline.reason), {
@@ -193,7 +254,7 @@ export async function renderSandbox(
     });
   });
   return Promise.race([
-    drawViewport(root, width, height, x, y, pixelRatio, target, deadline),
+    drawViewport(root, width, height, x, y, pixelRatio, target, deadline, mode),
     timeout,
   ]);
 }

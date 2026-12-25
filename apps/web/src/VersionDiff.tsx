@@ -240,7 +240,7 @@ export function VersionDiff(props: Versions) {
                   </button>
                 </>
               ) : (
-                "Различий нет"
+                "Снимки совпадают"
               )}
             </div>
           ))}

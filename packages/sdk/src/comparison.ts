@@ -60,6 +60,7 @@ export function listenForComparison(origin: string, signal: AbortSignal) {
           0,
           scale,
           null,
+          "comparison",
         );
         const pixels = canvas
           .getContext("2d")

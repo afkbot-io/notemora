@@ -537,6 +537,14 @@ test("снимок обводит элемент на отрисованной �
   await page.goto(origin + `/sites/${siteId}/capture.html`);
   const frame = page.frameLocator("iframe");
   const widget = frame.locator("[data-review-widget]");
+  await frame.locator("body").evaluate((el) => {
+    const canvas = el.ownerDocument.createElement("canvas");
+    el.append(canvas);
+    canvas.toDataURL = () => {
+      el.dataset.canvasRead = "yes";
+      return "data:,";
+    };
+  });
   await widget.getByRole("button", { name: /^Комментарии/ }).click();
   await widget.getByRole("button", { name: /Выбрать блок/ }).click();
   await frame.getByText("Нужный заголовок", { exact: true }).click();
@@ -550,6 +558,9 @@ test("снимок обводит элемент на отрисованной �
   const result = JSON.parse(
     await frame.locator("html").getAttribute("data-fixture-capture"),
   );
+  expect(
+    await frame.locator("body").getAttribute("data-canvas-read"),
+  ).toBeNull();
   const [left, top, right, bottom] = result.target;
   expect(right - left).toBeGreaterThan(170);
   expect(bottom - top).toBeGreaterThan(15);
@@ -741,9 +752,11 @@ test("сравнение двух страниц разной высоты, пр
     (el) => (el.querySelector("#tail").style.height = "4000px"),
   );
   await page.getByRole("button", { name: "Обновить снимки" }).click();
-  await expect(page.getByText("Различий нет", { exact: true })).toBeVisible({
-    timeout: 14000,
-  });
+  await expect(page.getByText("Снимки совпадают", { exact: true })).toBeVisible(
+    {
+      timeout: 14000,
+    },
+  );
   await body(2).evaluate(
     (el) => (el.querySelector("#tail").style.height = "35000px"),
   );
@@ -842,4 +855,57 @@ test.describe("сенсорный просмотр", () => {
     expect(targets.length).toBeGreaterThanOrEqual(4);
     expect(targets.every((t) => t === "/guide?mode=demo#intro")).toBeTruthy();
   });
+});
+
+test("подсветка учитывает рисунок canvas, сохраняя приватность", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.route(
+    origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+    (r) =>
+      r.fulfill({
+        json: { added: [], removed: [], changed: ["index.html"], unchanged: 0 },
+      }),
+  );
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  const body = (n) =>
+    page.frameLocator('iframe[title="Версия ' + n + '"]').locator("body");
+  for (const n of [1, 2]) {
+    await expect(body(n).locator("h1")).toHaveText("Сборка " + n);
+    await body(n).evaluate((el, n) => {
+      el.querySelector("h1").textContent = "Версия";
+      el.insertAdjacentHTML(
+        "beforeend",
+        '<canvas data-review-private width="100" height="100"></canvas><div style="height:1500px"></div><canvas width="100" height="100"></canvas>',
+      );
+      const [privateCanvas, visible] = el.querySelectorAll("canvas");
+      if (n === 1) {
+        privateCanvas.getContext("2d").fillRect(0, 0, 100, 100);
+        visible.getContext("2d").fillRect(10, 10, 80, 80);
+      }
+    }, n);
+  }
+  await page.getByRole("button", { name: "Различия" }).click();
+  await expect(page.getByLabel("Подсветка изменений")).toBeVisible({
+    timeout: 15000,
+  });
+  await page
+    .getByRole("button", { name: "Следующее изменение" })
+    .click({ timeout: 2500 });
+  expect(
+    await page.locator(".diff-scroll").evaluate((el) => el.scrollTop),
+  ).toBeGreaterThan(700);
+  await body(1).evaluate((el) =>
+    el
+      .querySelector("canvas:last-child")
+      .getContext("2d")
+      .clearRect(0, 0, 100, 100),
+  );
+  await page.getByRole("button", { name: "Обновить снимки" }).click();
+  await expect(
+    page.getByText("Снимки совпадают", { exact: true }),
+  ).toBeVisible();
 });
