@@ -881,6 +881,8 @@ test("подсветка учитывает рисунок canvas, сохран�
         "beforeend",
         '<canvas data-review-private width="100" height="100"></canvas><div style="height:1500px"></div><canvas width="100" height="100"></canvas>',
       );
+      // Браузер может приостановить кадры в скрытом iframe.
+      window.requestAnimationFrame = () => 0;
       const [privateCanvas, visible] = el.querySelectorAll("canvas");
       if (n === 1) {
         privateCanvas.getContext("2d").fillRect(0, 0, 100, 100);
@@ -908,4 +910,79 @@ test("подсветка учитывает рисунок canvas, сохран�
   await expect(
     page.getByText("Снимки совпадают", { exact: true }),
   ).toBeVisible();
+});
+test("синхронизация страниц переносит прокрутку без повторного открытия", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.addInitScript(() =>
+    document.addEventListener("DOMContentLoaded", () => {
+      if (window !== top) document.body.style.height = "3200px";
+    }),
+  );
+  let opens = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/site-access/sandbox") && r.method() === "POST")
+      opens++;
+  });
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  const secondary = page
+    .frameLocator('iframe[title="Версия 1"]')
+    .locator("body");
+  const primary = page.frameLocator('iframe[title="Версия 2"]').locator("body");
+  await expect(secondary.locator("h1")).toHaveText("Сборка 1");
+  const sync = page.getByRole("button", { name: "Синхронизировать страницы" });
+  const position = () => secondary.evaluate(() => scrollY);
+  await secondary.evaluate((el) => (el.dataset.keep = "yes"));
+  for (const y of [710, 420]) {
+    await primary.evaluate((_, top) => scrollTo(0, top), y);
+    await sync.click({ timeout: 2000 });
+    await expect.poll(position).toBe(y);
+  }
+  await expect(secondary).toHaveAttribute("data-keep", "yes");
+  expect(opens).toBe(2);
+  await secondary.evaluate(() => (location.hash = "#summary"));
+  await expect(secondary.locator("article")).toBeHidden();
+  await sync.click();
+  await expect(secondary.locator("article")).toBeVisible();
+  await expect.poll(position).toBe(420);
+  expect(opens).toBe(3);
+});
+test("различия повторяют замер при поздней загрузке блока", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.route(
+    origin + "/api/v1/projects/demo/sites/" + siteId + "/diff?**",
+    (r) =>
+      r.fulfill({
+        json: { added: [], removed: [], changed: [], unchanged: 1 },
+      }),
+  );
+  await page.goto(origin + pagePath);
+  await page.getByRole("button", { name: "Сравнить версии" }).click();
+  const secondary = page
+    .frameLocator('iframe[title="Версия 1"]')
+    .locator("body");
+  await secondary.evaluate((el) => {
+    let count = 0;
+    window.addEventListener(
+      "message",
+      (e) => {
+        if (e.data?.type === "notemora:compare") {
+          el.dataset.calls = String(++count);
+          el.style.minHeight = "3200px";
+        }
+      },
+      true,
+    );
+  });
+  await page.getByRole("button", { name: "Различия" }).click();
+  await expect(page.getByLabel("Подсветка изменений")).toBeVisible({
+    timeout: 5000,
+  });
+  await expect(secondary).toHaveAttribute("data-calls", "2");
 });

@@ -11,9 +11,38 @@ function validBounds(
   );
 }
 
+function pageSize() {
+  return {
+    width: Math.max(innerWidth, document.documentElement.scrollWidth),
+    height: Math.max(innerHeight, document.documentElement.scrollHeight),
+  };
+}
+
+function syncPosition(
+  origin: string,
+  data: { type: string; id: string; left: number; top: number },
+) {
+  const { id, type, left, top } = data;
+  if (type === "notemora:read-position") {
+    parent.postMessage(
+      { type: "notemora:position", id, left: scrollX, top: scrollY },
+      origin,
+    );
+  } else if (Number.isFinite(left) && Number.isFinite(top)) {
+    window.scrollTo({ left, top, behavior: "instant" });
+  }
+}
+
 /** Согласует масштаб с кабинетом и снимает документ от начала, сохраняя прокрутку. */
-export function listenForComparison(origin: string, signal: AbortSignal) {
-  let pending = false;
+export function listenForComparison(
+  origin: string,
+  signal: AbortSignal,
+  screenshots: boolean,
+) {
+  let pending: { id: string; controller: AbortController } | undefined;
+  signal.addEventListener("abort", () => pending?.controller.abort(), {
+    once: true,
+  });
   window.addEventListener(
     "message",
     async (event) => {
@@ -24,8 +53,17 @@ export function listenForComparison(origin: string, signal: AbortSignal) {
       )
         return;
       const { id, type, scale, captureHeight, captureWidth } = event.data;
-      const width = Math.max(innerWidth, document.documentElement.scrollWidth),
-        height = Math.max(innerHeight, document.documentElement.scrollHeight);
+      if (type === "notemora:cancel") {
+        if (pending?.id === id) pending?.controller.abort();
+        return;
+      }
+      if (type === "notemora:read-position" || type === "notemora:scroll-to") {
+        syncPosition(origin, event.data);
+        return;
+      }
+      if (!screenshots) return;
+      if (type !== "notemora:measure" && type !== "notemora:compare") return;
+      const { width, height } = pageSize();
       if (type === "notemora:measure") {
         if (
           !pending &&
@@ -39,7 +77,14 @@ export function listenForComparison(origin: string, signal: AbortSignal) {
         return;
       }
       if (
-        type !== "notemora:compare" ||
+        event.data.measuredHeight !== undefined &&
+        (event.data.measuredHeight !== height ||
+          event.data.measuredWidth !== width)
+      ) {
+        parent.postMessage({ type: "notemora:resized", id }, origin);
+        return;
+      }
+      if (
         pending ||
         !validBounds(captureWidth, width, 16384) ||
         !validBounds(captureHeight, height, 32767) ||
@@ -48,7 +93,8 @@ export function listenForComparison(origin: string, signal: AbortSignal) {
         scale > 1
       )
         return;
-      pending = true;
+      const controller = new AbortController();
+      pending = { id, controller };
       const response = { type: "notemora:pixels", id };
       try {
         const { renderSandbox } = await import("./sandbox-capture");
@@ -61,7 +107,15 @@ export function listenForComparison(origin: string, signal: AbortSignal) {
           scale,
           null,
           "comparison",
+          controller.signal,
         );
+        const current = pageSize();
+        if (current.width !== width || current.height !== height) {
+          canvas.width = 0;
+          if (!controller.signal.aborted)
+            parent.postMessage({ type: "notemora:resized", id }, origin);
+          return;
+        }
         const pixels = canvas
           .getContext("2d")
           ?.getImageData(
@@ -71,12 +125,16 @@ export function listenForComparison(origin: string, signal: AbortSignal) {
             Math.min(canvas.height, Math.floor(height * scale)),
           );
         canvas.width = 0;
-        if (!signal.aborted)
-          parent.postMessage({ ...response, pixels }, origin);
+        if (!controller.signal.aborted)
+          parent.postMessage(
+            { ...response, pixels },
+            origin,
+            pixels ? [pixels.data.buffer] : [],
+          );
       } catch {
-        if (!signal.aborted) parent.postMessage(response, origin);
+        if (!controller.signal.aborted) parent.postMessage(response, origin);
       } finally {
-        pending = false;
+        pending = undefined;
       }
     },
     { signal },

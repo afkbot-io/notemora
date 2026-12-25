@@ -29,8 +29,8 @@ export function createWidgetHost(
   screenshots: boolean,
   signal: AbortSignal,
 ) {
-  if (embedded && screenshots && parent !== window)
-    listenForComparison(origin, signal);
+  if (embedded && parent !== window)
+    listenForComparison(origin, signal, screenshots);
   const host = element("div");
   host.setAttribute("data-review-widget", "");
   if (embedded && parent !== window) {

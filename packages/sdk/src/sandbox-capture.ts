@@ -138,7 +138,7 @@ async function waitForImages(
       last && pixels.every((value, i) => value === last[i]) ? stable + 1 : 0;
     if (stable >= 3) return;
     previous = pixels;
-    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise<void>((resolve) => setTimeout(resolve, 24));
   }
   throw new Error("Снимок страницы ещё меняется");
 }
@@ -243,18 +243,39 @@ export async function renderSandbox(
   pixelRatio: number,
   target: Element | null,
   mode: CaptureMode = "comment",
+  parentSignal?: AbortSignal,
 ): Promise<SandboxCapture> {
   const root = document.documentElement;
   if (!includeInSnapshot(root, mode))
     throw new Error("Снимок страницы отключён");
-  const deadline = AbortSignal.timeout(6000);
+  const controller = new AbortController();
+  const deadline = controller.signal;
+  const cancel = () => controller.abort();
+  parentSignal?.throwIfAborted();
+  parentSignal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 6000);
   const timeout = new Promise<never>((_, reject) => {
     deadline.addEventListener("abort", () => reject(deadline.reason), {
       once: true,
     });
   });
-  return Promise.race([
-    drawViewport(root, width, height, x, y, pixelRatio, target, deadline, mode),
-    timeout,
-  ]);
+  try {
+    return await Promise.race([
+      drawViewport(
+        root,
+        width,
+        height,
+        x,
+        y,
+        pixelRatio,
+        target,
+        deadline,
+        mode,
+      ),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener("abort", cancel);
+  }
 }

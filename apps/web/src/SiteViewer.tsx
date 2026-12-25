@@ -6,6 +6,7 @@ import {
   SITE_VERSION_PARAM,
   splitSiteTarget,
 } from "./site-version";
+import { usePageSync } from "./page-sync";
 import { VersionDiff } from "./VersionDiff";
 import { Icon } from "./Icon";
 import { Notice } from "./ui";
@@ -86,6 +87,14 @@ export function SiteViewer({
   const openPrevious = useRef(initial.current.previous);
   const [diff, setDiff] = useState(false);
   const [compare, setCompare] = useState<{ version: number; target: string }>();
+  const {
+    secondary,
+    route,
+    synchronize,
+    loaded,
+    error: syncError,
+    reading,
+  } = usePageSync(iframe, compare, setCompare);
   const [showOther, setShowOther] = useState(false);
   const [switching, setSwitching] = useState(false);
 
@@ -135,7 +144,8 @@ export function SiteViewer({
     function receive(event: MessageEvent) {
       if (
         event.origin !== "null" ||
-        event.source !== iframe.current?.contentWindow
+        (event.source !== iframe.current?.contentWindow &&
+          event.source !== secondary.current?.contentWindow)
       )
         return;
       const result = routeEvent.safeParse(event.data);
@@ -164,6 +174,10 @@ export function SiteViewer({
           );
         })
         .join("&");
+      if (event.source === secondary.current?.contentWindow) {
+        route.current = next.pathname + next.search + next.hash;
+        return;
+      }
       currentTarget.current = next.pathname + next.search + next.hash;
       setReady(true);
       if (pinnedVersion.current !== null)
@@ -332,17 +346,19 @@ export function SiteViewer({
               </button>
               <button
                 className="repeat-route"
-                title="Открыть маршрут основной версии во второй панели"
-                onClick={() => {
-                  setCompare({
-                    ...compare,
-                    target: comparisonTarget(currentTarget.current),
-                  });
-                  setShowOther(true);
-                }}
+                title="Перенести страницу и прокрутку из основной версии в левую панель"
+                disabled={reading}
+                onClick={() =>
+                  synchronize(comparisonTarget(currentTarget.current))
+                }
               >
-                Повторить маршрут
+                Синхронизировать страницы
               </button>
+              {syncError && !diff && (
+                <span role="alert">
+                  Не удалось получить позицию страницы. Повторите попытку.
+                </span>
+              )}
               {access.view.projectId && (
                 <div className="view-switch">
                   <button aria-pressed={!diff} onClick={() => setDiff(false)}>
@@ -385,6 +401,8 @@ export function SiteViewer({
           key={compare.version}
           siteId={siteId}
           comparison={compare}
+          frameRef={secondary}
+          loaded={loaded}
         />
       )}
       {(!ready || switching) && (
@@ -430,7 +448,11 @@ function comparisonTarget(path: string) {
 function ComparisonPane({
   siteId,
   comparison,
+  frameRef,
+  loaded,
 }: {
+  frameRef: React.RefObject<HTMLIFrameElement | null>;
+  loaded: (frame: HTMLIFrameElement) => void;
   siteId: string;
   comparison: { version: number; target: string };
 }) {
@@ -477,7 +499,11 @@ function ComparisonPane({
             <p role="status">Страница отсутствует. Открыта главная.</p>
           )}
           <iframe
-            onLoad={sendTheme}
+            ref={frameRef}
+            onLoad={(event) => {
+              sendTheme(event);
+              loaded(event.currentTarget);
+            }}
             title={"Версия " + comparison.version}
             src={view.url}
             sandbox="allow-scripts allow-forms allow-popups allow-downloads"

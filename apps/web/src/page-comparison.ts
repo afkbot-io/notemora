@@ -27,6 +27,8 @@ function startCapture(id: string, frames: Window[], sizes: Map<Window, Size>) {
         type: "notemora:compare",
         id,
         scale,
+        measuredHeight: size.height,
+        measuredWidth: size.width,
         captureWidth: width,
         captureHeight: max,
       },
@@ -56,7 +58,8 @@ function sender(event: MessageEvent, id: string, frames: Window[]) {
 /** Оба документа получают общий масштаб, даже если у них разная высота. */
 export function snapshots(signal: AbortSignal) {
   return new Promise<[ImageData, ImageData]>((resolve, reject) => {
-    const id = crypto.randomUUID();
+    let id = crypto.randomUUID();
+    let retried = false;
     const sizes = new Map<Window, Size>();
     const pixels = new Map<Window, ImageData>();
     let frames: Window[] = [];
@@ -72,7 +75,15 @@ export function snapshots(signal: AbortSignal) {
       for (const frame of frames)
         frame.postMessage({ type: "notemora:measure", id }, "*");
     };
-    const timer = setInterval(measure, 200);
+    let timer = setInterval(measure, 200);
+    function cancel() {
+      clearInterval(timer);
+      for (const frame of frames)
+        if (sizes.size === 2 && !pixels.has(frame))
+          frame.postMessage({ type: "notemora:cancel", id }, "*");
+      pixels.clear();
+      sizes.clear();
+    }
     const deadline = setTimeout(
       () => reject(new Error("Страницы не ответили. Обновите снимки.")),
       13000,
@@ -80,8 +91,9 @@ export function snapshots(signal: AbortSignal) {
     signal.addEventListener(
       "abort",
       () => {
-        clearInterval(timer);
+        cancel();
         clearTimeout(deadline);
+        reject(signal.reason);
       },
       { once: true },
     );
@@ -95,10 +107,27 @@ export function snapshots(signal: AbortSignal) {
           if (!validDimension(width) || !validDimension(height)) return;
           sizes.set(frame, { width, height });
           try {
+            if (sizes.size === 2) clearInterval(timer);
             startCapture(id, frames, sizes);
           } catch (reason) {
             reject(reason);
           }
+        }
+        if (type === "notemora:resized" && sizes.size === 2) {
+          if (retried) {
+            reject(
+              new Error(
+                "Размер страницы меняется. Обновите снимки после загрузки.",
+              ),
+            );
+            return;
+          }
+          cancel();
+          retried = true;
+          id = crypto.randomUUID();
+          timer = setInterval(measure, 200);
+          measure();
+          return;
         }
         if (type !== "notemora:pixels" || sizes.size !== 2) return;
         const size = sizes.get(frame)!;
@@ -112,9 +141,7 @@ export function snapshots(signal: AbortSignal) {
       },
       { signal },
     );
-    requestAnimationFrame(() => {
-      if (!signal.aborted) measure();
-    });
+    measure();
   });
 }
 
