@@ -21,7 +21,8 @@ from starlette.types import Receive, Scope, Send
 
 from .auth import authenticate
 from .config import Settings
-from .sites import MAX_ENTRIES, MAX_FILES_BODY, PublishFile
+from .site_quotas import MAX_JSON_FILES
+from .sites import MAX_FILES_BODY, PublishFile
 
 
 def allowed_origins(settings: Settings) -> list[str]:
@@ -64,6 +65,7 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
         tools.list_my_work,
         tools.list_site_folders,
         tools.list_site_versions,
+        tools.get_site_quotas,
         tools.set_site_duration,
         tools.unpublish_site,
     ):
@@ -73,7 +75,7 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
     async def publish_site(
         project_id: str,
         name: str,
-        files: Annotated[list[PublishFile], Field(min_length=1, max_length=MAX_ENTRIES)],
+        files: Annotated[list[PublishFile], Field(min_length=1, max_length=MAX_JSON_FILES)],
         site_id: str | None = None,
         spa: bool = False,
         duration_days: tools.DurationDays | None = None,
@@ -85,7 +87,7 @@ async def remote_mcp_lifespan(settings: Settings) -> AsyncIterator[StreamableHTT
 
         Передайте files с относительными путями, index.html в корне и содержимым.
         Для текста используйте encoding=utf8 (по умолчанию), для двоичных файлов —
-        encoding=base64. До 512 файлов, до 8 МиБ суммарно после декодирования.
+        encoding=base64. До 512 файлов, до 8 МиБ суммарно после декодирования. Учтите get_site_quotas.
         Для обложки положите notemora-cover.webp, .png, .jpg или .jpeg рядом с index.html.
         Фото страницы храните, например, в assets/photo.jpg и ссылайтесь на него из HTML.
         coverPath в ответе показывает выбранный файл. При замене отправьте сборку целиком.

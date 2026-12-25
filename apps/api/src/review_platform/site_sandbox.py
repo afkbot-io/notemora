@@ -179,7 +179,11 @@ def open_sandbox(
             "latestVersion": latest,
             "target": target,
             "versions": [
-                {"version": item.version, "publishedAt": item.published_at.isoformat()}
+                {
+                    "version": item.version,
+                    "publishedAt": item.published_at.isoformat(),
+                    **({"releaseTag": item.release_tag} if item.release_tag else {}),
+                }
                 for item in versions
             ],
         }

@@ -16,7 +16,7 @@ from .review_schemas import Anchor, Context, CreateThread, Viewport
 from .reviews import add_message, thread_json
 from .schemas import Body, Wire
 from .site_documents import stored_site_path
-from .site_inspector import render, source
+from .site_inspector import inspection_slot, render, source
 from .sites import active_site
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/sites/{site_id}")
@@ -62,9 +62,10 @@ def _open(
     if stored_site_path(page.path) != page.path or (before and before >= page.version):
         raise HTTPException(422, "Проверьте путь и порядок версий")
     versions = [before, page.version] if before else [page.version]
-    pages = [source(db, project, site, v, page.path) for v in versions]
-    db.rollback()
-    result = render(pages, page.viewport().model_dump(), image)
+    with inspection_slot() as folder:
+        pages = [source(db, project, site, v, page.path, folder) for v in versions]
+        db.rollback()
+        result = render(pages, page.viewport().model_dump(), image)
     user = authenticate(request, db)
     project_catalog_access(db, user, project)
     for version in versions:

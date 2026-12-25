@@ -61,6 +61,7 @@ def test_publish_replace_list_and_unpublish_over_stdio(api, project, tmp_path):
                     tools = {item.name for item in (await mcp.list_tools()).tools}
                     assert {
                         "publish_site",
+                        "get_site_quotas",
                         "list_sites",
                         "unpublish_site",
                         "move_site",
@@ -76,6 +77,8 @@ def test_publish_replace_list_and_unpublish_over_stdio(api, project, tmp_path):
                         "archive_path": str(path),
                         "duration_days": 0,
                     }
+                    quotas = await mcp.call_tool("get_site_quotas", {"project_id": project["id"]})
+                    assert quotas.structuredContent["versionDays"] == 30
                     created = await mcp.call_tool("publish_site", arguments)
                     assert not created.isError, created.content
                     first = created.structuredContent

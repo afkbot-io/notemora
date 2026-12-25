@@ -17,7 +17,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from pydantic import Field
 
 DurationDays = Annotated[int, Field(strict=True, ge=0, le=3650)]
-MAX_ARCHIVE = 8 * 1024 * 1024
+MAX_ARCHIVE = 64 * 1024 * 1024
 mcp = FastMCP("Notemora")
 internal_api: ContextVar[httpx.AsyncClient | None] = ContextVar(
     "notemora_internal_api", default=None
@@ -257,7 +257,7 @@ async def publish_site(
     try:
         with path.open("rb") as source:
             if os.fstat(source.fileno()).st_size > MAX_ARCHIVE:
-                raise ValueError("ZIP должен быть не больше 8 МиБ")
+                raise ValueError("ZIP должен быть не больше 64 МиБ и укладываться в квоту проекта")
             return (
                 await request(
                     endpoint,
@@ -426,6 +426,12 @@ async def set_site_public(
 async def list_site_folders(project_id: str) -> list[dict[str, object]]:
     """Папки проекта для выбора folder_id при публикации новой сборки."""
     return (await request(f"/api/v1/projects/{UUID(project_id)}/site-folders")).json()
+
+
+@mcp.tool()
+async def get_site_quotas(project_id: str) -> dict[str, object]:
+    """Лимиты публикации и занятое место. Для versionDays, maxVersions и maxStorageMiB 0 отключает соответствующий предел."""
+    return (await request(f"/api/v1/projects/{UUID(project_id)}/site-quotas")).json()
 
 
 @mcp.tool()

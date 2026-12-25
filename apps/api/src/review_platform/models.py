@@ -58,6 +58,7 @@ class Invitation(Base):
 
 
 class Project(Activity, Base):
+    site_quotas: Mapped[dict[str, int] | None] = mapped_column(JSONB)
     __tablename__ = "projects"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     name: Mapped[str] = mapped_column(String(160))
@@ -246,6 +247,18 @@ class SiteReview(Activity, Base):
 
 
 class PublishedSiteVersion(Base):
+    __table_args__ = (
+        Index(
+            "ix_site_version_request",
+            "request_key",
+            postgresql_where=text("request_key IS NOT NULL"),
+        ),
+    )
+    retention_days: Mapped[int] = mapped_column(Integer, server_default="30")
+    size_bytes: Mapped[int] = mapped_column(Integer, server_default="0")
+    release_tag: Mapped[str | None] = mapped_column(String(80))
+    request_key: Mapped[str | None] = mapped_column(String(160))
+    request_digest: Mapped[str | None] = mapped_column(String(64))
     thumbnail: Mapped[bytes | None] = mapped_column(deferred=True)
     __tablename__ = "published_site_versions"
     site_id: Mapped[str] = mapped_column(

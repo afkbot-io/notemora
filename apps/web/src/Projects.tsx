@@ -4,6 +4,7 @@ import { z } from "zod/mini";
 import { canManageProject, message, projectSchema, request } from "./api";
 import type { Project } from "./api";
 import { Empty, Modal, Notice } from "./ui";
+import { ProjectQuotas } from "./ProjectQuotas";
 import { ProjectGroups } from "./ProjectGroups";
 
 type Task = "create" | "edit" | "remove";
@@ -127,6 +128,9 @@ export function Projects({
               </details>
             )}
           </article>
+          {project.role === "owner" && (
+            <ProjectQuotas key={project.id} project={project} reload={reload} />
+          )}
           {project.role === "owner" && (
             <ProjectGroups project={project} openGroups={openGroups} />
           )}

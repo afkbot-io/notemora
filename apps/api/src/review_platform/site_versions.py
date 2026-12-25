@@ -1,6 +1,6 @@
 """Правила доступности сборок для каталога и изолированного просмотра."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import or_, select
@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from .config import Settings
 from .models import PublishedSite, PublishedSiteVersion, Thread
-from .sites import SITE_TTL
+from .site_quotas import history_live
 
 
 def sdk_source(settings: Settings, name: str) -> Path:
@@ -18,9 +18,9 @@ def sdk_source(settings: Settings, name: str) -> Path:
 
 
 def version_deadline(site: PublishedSite, build: PublishedSiteVersion) -> datetime | None:
-    if build.version == site.version:
+    if build.version == site.version or not build.retention_days:
         return site.expires_at
-    deadline = build.published_at + SITE_TTL
+    deadline = build.published_at + timedelta(days=build.retention_days)
     return min(deadline, site.expires_at) if site.expires_at else deadline
 
 
@@ -37,7 +37,7 @@ def available_versions(
                 *filters,
                 or_(
                     PublishedSiteVersion.version == site.version,
-                    PublishedSiteVersion.published_at > now - SITE_TTL,
+                    history_live(now),
                 ),
             )
             .order_by(PublishedSiteVersion.version.desc())
@@ -58,7 +58,7 @@ def comparison_site_id(now: datetime):
             PublishedSite.version >= Thread.site_version,
             or_(PublishedSite.expires_at.is_(None), PublishedSite.expires_at > now),
             PublishedSiteVersion.version == Thread.site_version - 1,
-            PublishedSiteVersion.published_at > now - SITE_TTL,
+            history_live(now),
         )
         .correlate(Thread)
         .scalar_subquery()

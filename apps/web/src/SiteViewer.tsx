@@ -37,6 +37,7 @@ const openSchema = z.object({
       z.object({
         version: z.int().check(z.positive()),
         publishedAt: z.string(),
+        releaseTag: z.optional(z.string()),
       }),
     ),
     [],

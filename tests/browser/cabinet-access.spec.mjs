@@ -1878,3 +1878,55 @@ test("фоновое обновление моей работы сохраняе
   ).toBeVisible();
   expect(requests).toBe(2);
 });
+
+test("квоты сайта и подтверждение сокращения истории проекта", async ({
+  page,
+}) => {
+  const quota = {
+    maxSites: 10,
+    maxArchiveMiB: 40,
+    maxExpandedMiB: 80,
+    maxFileMiB: 12,
+    maxEntries: 1024,
+    maxStorageMiB: 2048,
+    maxVersions: 0,
+    versionDays: 30,
+    activeSites: 2,
+    usedBytes: 4194304,
+  };
+  let saved;
+  await page.route(
+    origin + "/api/v1/projects/" + projectId + "/site-quotas**",
+    (route) => {
+      if (route.request().method() === "PUT") {
+        if (!route.request().url().includes("allowPrune=true"))
+          return route.fulfill({
+            status: 409,
+            headers: { "X-Notemora-Prune": "2" },
+            json: { detail: "Вы потеряете 2 версии." },
+          });
+        saved = route.request().postDataJSON();
+      }
+      return route.fulfill({ json: { ...quota, ...saved } });
+    },
+  );
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.goto(origin + "/projects?project=" + projectId);
+  await page
+    .getByRole("button", { name: "Настроить квоты" })
+    .click({ timeout: 3000 });
+  const modal = page.getByRole("dialog", { name: "Квоты и версии" });
+  await expect(modal.getByLabel("ZIP, МиБ", { exact: true })).toHaveValue("40");
+  await modal.getByLabel("Версий на сайт").fill("3");
+  await modal.getByLabel("Хранить бессрочно").check();
+  await modal.getByRole("button", { name: "Сохранить" }).click();
+  await expect(modal.getByRole("alert")).toContainText("2 версии");
+  expect(saved).toBeUndefined();
+  expect(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await modal.getByRole("button", { name: "Удалить и сохранить" }).click();
+  await expect(modal).toHaveCount(0);
+  expect(saved).toMatchObject({ maxVersions: 3, versionDays: 0 });
+  expect(saved).not.toHaveProperty("usedBytes");
+});

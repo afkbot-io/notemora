@@ -23,6 +23,7 @@ from . import (
     keycloak_routes,
     notification_routes,
     project_routes,
+    quota_routes,
     review_routes,
     site_folders,
     site_review_routes,
@@ -217,6 +218,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(keycloak_routes.router)
 
     app.include_router(project_routes.router)
+    app.include_router(quota_routes.router)
     app.include_router(group_routes.router)
     app.include_router(review_routes.router)
     app.include_router(site_routes.router)

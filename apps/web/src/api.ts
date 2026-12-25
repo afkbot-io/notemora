@@ -34,6 +34,13 @@ export const projectSchema = z.object({
   name: z.string(),
   role: projectRoleSchema,
   origins: z.array(z.string()),
+  siteQuotas: z.optional(
+    z.object({
+      maxArchiveMiB: z.number(),
+      versionDays: z.number(),
+      maxVersions: z.number(),
+    }),
+  ),
 });
 const groupSchema = z.object({
   id: z.string(),
@@ -154,6 +161,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public pruneCount = 0,
   ) {
     super(message);
   }
@@ -190,7 +198,11 @@ export async function request<T>(
         : response.status >= 500
           ? "Сервис временно недоступен"
           : "Сервер отклонил запрос";
-    throw new ApiError(response.status, detail);
+    throw new ApiError(
+      response.status,
+      detail,
+      Number(response.headers.get("X-Notemora-Prune")),
+    );
   }
   return schema.parse(
     response.status === 204 ? undefined : await response.json(),

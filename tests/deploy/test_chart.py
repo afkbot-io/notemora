@@ -49,6 +49,18 @@ class DeploymentTests(unittest.TestCase):
         )
         self.assertNotIn("POSTGRES_PASSWORD: review", result.stdout)
 
+    def test_inspector_can_stage_two_parallel_comparisons(self):
+        """Для двух сравнений нужны четыре сборки и место под профили Chromium."""
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        app = next(r for r in yaml.safe_load_all(result.stdout) if r["kind"] == "Deployment")
+        spec = app["spec"]["template"]["spec"]
+        api = next(c for c in spec["containers"] if c["name"] == "api")
+        mount = next(m for m in api["volumeMounts"] if m["mountPath"] == "/tmp")
+        volume = next(v for v in spec["volumes"] if v["name"] == mount["name"])
+        self.assertEqual(volume["emptyDir"]["sizeLimit"], "768Mi")
+        self.assertEqual(api["resources"]["limits"]["memory"], "2Gi")
+
     def test_operator_can_choose_domain_registry_and_secret(self):
         result = self.render(
             "--set-string",

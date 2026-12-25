@@ -25,13 +25,20 @@ from .models import (
     SiteArchiveUpload,
     Thread,
 )
+from .site_quotas import (
+    MAX_ARCHIVE_MIB,
+    MAX_JSON_BYTES,
+    MAX_JSON_FILES,
+    MIB,
+    SiteQuotas,
+    history_live,
+)
+from .site_quotas import active_publication as active_publication
 from .time import utcnow
 
-MAX_ARCHIVE = 8 * 1024 * 1024
+MAX_ARCHIVE = MAX_ARCHIVE_MIB * MIB
 MAX_FILES_BODY = 12 * 1024 * 1024
-MAX_EXPANDED = 24 * 1024 * 1024
-MAX_ENTRIES = 512
-MAX_SITES = 10
+PURGE_BATCH = 10
 MAX_DURATION_DAYS = 3650
 DEFAULT_DURATION_DAYS = 30
 SITE_TTL = timedelta(days=30)
@@ -51,10 +58,6 @@ def cabinet_site_url(settings: Settings, site_id: str) -> str:
     return f"{settings.web_origin}/sites/{site_id}/"
 
 
-def active_publication(now: datetime):
-    return or_(PublishedSite.expires_at.is_(None), PublishedSite.expires_at > now)
-
-
 def active_site(db: Session, site_id: str, version: int | None = None) -> PublishedSite | None:
     site = db.get(PublishedSite, site_id)
     if not site or not site.active():
@@ -62,7 +65,10 @@ def active_site(db: Session, site_id: str, version: int | None = None) -> Publis
     # За время жизни сессии текущая сборка могла стать архивной.
     if version is not None and version != site.version:
         build = db.get(PublishedSiteVersion, (site_id, version))
-        if not build or build.published_at <= utcnow() - SITE_TTL:
+        if not build or (
+            build.retention_days
+            and build.published_at <= utcnow() - timedelta(days=build.retention_days)
+        ):
             return None
     return site
 
@@ -150,11 +156,17 @@ def check_site_layout(files: dict[str, bytes], paths: set[str], missing_index: s
         raise HTTPException(422, "В сборке совпадают имена папки и файла")
 
 
-def load_site_files(entries: list[PublishFile]) -> dict[str, bytes]:
+def load_site_files(
+    entries: list[PublishFile], limits: SiteQuotas | None = None
+) -> dict[str, bytes]:
     """Декодирует файлы, присланные одним запросом JSON."""
+    limits = limits or SiteQuotas()
     files: dict[str, bytes] = {}
     seen: set[str] = set()
     total = 0
+    if len(entries) > min(MAX_JSON_FILES, limits.max_entries):
+        raise HTTPException(413, "Слишком много файлов для проекта")
+    bound = min(MAX_JSON_BYTES, limits.max_archive_mib * MIB, limits.max_expanded_mib * MIB)
     try:
         for entry in entries:
             check_site_path(entry.path, seen)
@@ -167,8 +179,8 @@ def load_site_files(entries: list[PublishFile]) -> dict[str, bytes]:
             else:
                 content = entry.content.encode()
             total += len(content)
-            if total > MAX_ARCHIVE:
-                raise HTTPException(413, "Суммарный размер файлов должен быть не больше 8 МиБ")
+            if total > bound or len(content) > limits.max_file_mib * MIB:
+                raise HTTPException(413, "Превышен размер файла или всей сборки проекта")
             check_markup(entry.path, content)
             files[entry.path] = content
     except UnicodeError as error:
@@ -177,10 +189,11 @@ def load_site_files(entries: list[PublishFile]) -> dict[str, bytes]:
     return files
 
 
-def unpack_site(raw: bytes) -> dict[str, bytes]:
+def unpack_site(raw: bytes, limits: SiteQuotas | None = None) -> dict[str, bytes]:
     """Читает только обычные файлы в память, проверяет пути и общий размер распаковки."""
-    if len(raw) > MAX_ARCHIVE:
-        raise HTTPException(413, "ZIP должен быть не больше 8 МиБ")
+    limits = limits or SiteQuotas()
+    if len(raw) > limits.max_archive_mib * MIB:
+        raise HTTPException(413, f"ZIP должен быть не больше {limits.max_archive_mib} МиБ")
     if not raw.startswith((b"PK\x03\x04", b"PK\x05\x06")):
         raise HTTPException(415, "Поддерживаются только ZIP-архивы")
     files: dict[str, bytes] = {}
@@ -189,8 +202,10 @@ def unpack_site(raw: bytes) -> dict[str, bytes]:
     try:
         with ZipFile(io.BytesIO(raw)) as archive:
             entries = archive.infolist()
-            if len(entries) > MAX_ENTRIES:
-                raise HTTPException(413, "В ZIP допускается до 512 файлов и папок")
+            if len(entries) > limits.max_entries:
+                raise HTTPException(
+                    413, f"В ZIP допускается до {limits.max_entries} файлов и папок"
+                )
             for entry in entries:
                 path = entry.orig_filename.removesuffix("/")
                 parts = path.split("/")
@@ -210,8 +225,14 @@ def unpack_site(raw: bytes) -> dict[str, bytes]:
                         raise ValueError("В папке ZIP есть неожиданные данные")
                     continue
                 total += entry.file_size
-                if entry.file_size > MAX_ARCHIVE or total > MAX_EXPANDED:
-                    raise HTTPException(413, "Лимит распаковки 24 МиБ, один файл до 8 МиБ")
+                if (
+                    entry.file_size > limits.max_file_mib * MIB
+                    or total > limits.max_expanded_mib * MIB
+                ):
+                    raise HTTPException(
+                        413,
+                        f"Лимит распаковки {limits.max_expanded_mib} МиБ, один файл до {limits.max_file_mib} МиБ",
+                    )
                 with archive.open(entry) as source:
                     content = source.read(entry.file_size + 1)
                 if len(content) != entry.file_size:
@@ -239,7 +260,7 @@ def purge_sites(db: Session) -> None:
                     ~has_site_history(now),
                 ),
             )
-            .limit(MAX_SITES)
+            .limit(PURGE_BATCH)
             .with_for_update(skip_locked=True)
         )
     )
@@ -251,14 +272,14 @@ def purge_sites(db: Session) -> None:
     expired_versions = (
         select(PublishedSiteVersion.site_id, PublishedSiteVersion.version)
         .where(
-            PublishedSiteVersion.published_at <= now - SITE_TTL,
+            ~history_live(now),
             ~exists().where(
                 PublishedSite.id == PublishedSiteVersion.site_id,
                 PublishedSite.version == PublishedSiteVersion.version,
             ),
         )
         .order_by(PublishedSiteVersion.published_at)
-        .limit(MAX_SITES)
+        .limit(PURGE_BATCH)
         .with_for_update(skip_locked=True)
     )
     db.execute(

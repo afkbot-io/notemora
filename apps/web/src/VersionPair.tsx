@@ -9,7 +9,7 @@ export const initialLayers = {
 export type Layers = typeof initialLayers;
 
 type PairProps = {
-  versions: { version: number; publishedAt: string }[];
+  versions: { version: number; publishedAt: string; releaseTag?: string }[];
   left?: number;
   right: number;
   disabled: boolean;
@@ -52,13 +52,14 @@ export function VersionPair({
             —
           </option>
         )}
-        {choices.map(({ version, publishedAt }) => (
+        {choices.map(({ version, publishedAt, releaseTag }) => (
           <option
             key={version}
             value={version}
             title={new Date(publishedAt).toLocaleDateString("ru-RU")}
           >
             v{version}
+            {releaseTag ? " · " + releaseTag : ""}
           </option>
         ))}
       </select>

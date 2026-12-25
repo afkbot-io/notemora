@@ -30,13 +30,19 @@ from .project_schemas import (
     ProjectCreate,
 )
 from .roles import can_manage_project
+from .site_quotas import SiteQuotas
 from .time import utcnow
 
 router = APIRouter(prefix="/api")
 
 
 def project_json(project: Project, role: str, origins: list[str]) -> dict:
-    return {"id": project.id, "name": project.name, "role": role, "origins": origins}
+    result = {"id": project.id, "name": project.name, "role": role, "origins": origins}
+    if project.site_quotas:
+        result["siteQuotas"] = SiteQuotas.model_validate(project.site_quotas).model_dump(
+            by_alias=True
+        )
+    return result
 
 
 @router.get("/projects")

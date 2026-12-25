@@ -331,7 +331,7 @@ def test_agent_can_inspect_compare_and_comment(api, project):
     outsider = issue(client, other, ["comments:read", "comments:write"])
     scope = {"project_id": project["id"]}
     for size in (20, 32):
-        html = f'<h1 data-review-id="hero" style="font-size:{size}px">Заголовок</h1><input value="never-read"><div data-review-private>never-read</div><script>document.body.insertAdjacentHTML("beforeend",\'<button data-review-id="buy">Заказ</button>\')</script>'
+        html = f'<html data-notemora-ready="false"><body><h1 data-review-id="hero" style="font-size:{size}px">Заголовок</h1><input value="never-read"><div data-review-private>never-read</div><script>setTimeout(()=>{{document.body.insertAdjacentHTML("beforeend",\'<button data-review-id="buy">Заказ</button>\');document.documentElement.dataset.notemoraReady="true"}},300)</script>'
         site = tool(
             client,
             owner,
@@ -407,10 +407,16 @@ def test_inspection_requires_current_access(api, project, monkeypatch):
     )["structuredContent"]
     scope.update(site_id=site["id"], version=1)
 
+    staged = []
+
     def revoke(pages, viewport, image):
         assert len(pages) == 1 and not image
+        staged.append(Path(pages[0]["files"]["/index.html"]["file"]))
+        assert staged[0].read_text() == "<p>Пример</p>"
+        assert "data" not in pages[0]["files"]["/index.html"]
         assert client.delete("/api/tokens/" + owner["id"]).status_code == 204
         return {"blocks": []}
 
     monkeypatch.setattr("review_platform.inspection_routes.render", revoke)
     assert tool(client, owner, "open_site", **scope)["isError"]
+    assert len(staged) == 1 and not staged[0].exists()

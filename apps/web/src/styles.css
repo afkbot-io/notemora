@@ -2864,3 +2864,19 @@ button[aria-busy="true"]::before {
     border-width: 1.5px;
   }
 }
+
+.quota-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: var(--space-3);
+}
+.quota-grid label {
+  align-self: end;
+  font-size: 13px;
+}
+.quota-grid > :is(p, .inline-actions) {
+  grid-column: 1 / -1;
+}
+.version-pair select {
+  max-width: min(210px, 39vw);
+  text-overflow: ellipsis;
+}

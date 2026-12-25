@@ -1,5 +1,5 @@
 import { useSiteFilters } from "./useSiteFilters";
-import { maxArchiveMiB } from "./site-limits";
+import { maxArchiveMiB as defaultArchiveMiB } from "./site-limits";
 import { Icon } from "./Icon";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
@@ -31,6 +31,7 @@ export function Sites({
   user: SiteOwner;
   discuss: (site: Site) => void;
 }) {
+  const maxArchiveMiB = project.siteQuotas?.maxArchiveMiB ?? defaultArchiveMiB;
   const base = `/v1/projects/${project.id}`;
   const sitePath = base + "/sites";
   const folderPath = base + "/site-folders";
@@ -523,6 +524,7 @@ export function Sites({
       </section>
       {task && (
         <CatalogDialog
+          maxArchiveMiB={maxArchiveMiB}
           task={task}
           projectId={project.id}
           user={user}

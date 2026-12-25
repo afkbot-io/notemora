@@ -1403,3 +1403,39 @@ test("пустая левая версия, независимые слои и �
   await expect(page.locator("iframe")).toHaveCount(1);
   await expect(page.locator(".primary-view")).toBeVisible();
 });
+
+test("сравнение ждёт готовности React даже после загрузки документа", async ({
+  page,
+  context,
+}) => {
+  await mockSite(context, false, true, undefined, true);
+  await page.addInitScript(() => {
+    if (window === top) return;
+    document.addEventListener("DOMContentLoaded", () => {
+      document.documentElement.dataset.notemoraReady = "false";
+    });
+    window.addEventListener("message", (e) => {
+      if (e.data?.type === "notemora:measure")
+        document.body.dataset.measures = String(
+          Number(document.body.dataset.measures || 0) + 1,
+        );
+      if (e.data?.type === "notemora:compare")
+        document.body.dataset.captured = "yes";
+    });
+  });
+  await page.goto(origin + pagePath);
+  await page.getByLabel("Сравнить с версией").selectOption("1");
+  const frames = [1, 2].map((n) =>
+    page.frameLocator('iframe[title="Версия ' + n + '"]').locator("body"),
+  );
+  await expect(frames[0]).toHaveAttribute("data-measures", /^[3-9]|\d{2}/, {
+    timeout: 2500,
+  });
+  for (const body of frames) {
+    await expect(body).not.toHaveAttribute("data-captured", "yes");
+    await body.evaluate((el) => {
+      el.ownerDocument.documentElement.dataset.notemoraReady = "true";
+    });
+  }
+  await expect(page.getByLabel("Снимок новой версии")).toBeVisible();
+});

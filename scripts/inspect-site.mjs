@@ -45,7 +45,7 @@ function handler(source) {
       return route.fulfill({
         headers,
         contentType: "text/html; charset=utf-8",
-        body: Buffer.from(source.document, "base64"),
+        body: await readFile(source.document),
       });
     }
     if (sdk.has(path))
@@ -59,7 +59,7 @@ function handler(source) {
     return route.fulfill({
       headers,
       contentType: asset.type,
-      body: Buffer.from(asset.data, "base64"),
+      body: await readFile(asset.file),
     });
   };
 }
@@ -76,6 +76,11 @@ async function inspect(browser, source, options) {
     const page = await context.newPage();
     context.on("page", (other) => void other.close());
     await page.goto(origin + source.target, { timeout: 5000 });
+    await page.waitForFunction(
+      () => document.documentElement.dataset.notemoraReady !== "false",
+      undefined,
+      { timeout: 4000 },
+    );
     const blocks = await page.evaluate(
       async (url) => {
         const { inspectElements } = await import(url);

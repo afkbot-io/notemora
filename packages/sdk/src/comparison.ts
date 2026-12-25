@@ -1,4 +1,13 @@
 import { inspectElements } from "./inspection";
+/** Приложения с ленивыми модулями явно сообщают, когда готово содержимое экрана. */
+function pageReady() {
+  return (
+    document.documentElement.dataset.notemoraReady !== "false" &&
+    document.readyState === "complete" &&
+    document.fonts.status === "loaded"
+  );
+}
+
 function validBounds(
   value: unknown,
   min: number,
@@ -110,11 +119,7 @@ export function listenForComparison(
       if (type !== "notemora:measure" && type !== "notemora:compare") return;
       const { width, height } = pageSize();
       if (type === "notemora:measure") {
-        if (
-          !pending &&
-          document.readyState === "complete" &&
-          document.fonts.status === "loaded"
-        )
+        if (!pending && pageReady())
           parent.postMessage(
             { type: "notemora:size", id, width, height },
             origin,
@@ -122,9 +127,10 @@ export function listenForComparison(
         return;
       }
       if (
-        event.data.measuredHeight !== undefined &&
-        (event.data.measuredHeight !== height ||
-          event.data.measuredWidth !== width)
+        !pageReady() ||
+        (event.data.measuredHeight !== undefined &&
+          (event.data.measuredHeight !== height ||
+            event.data.measuredWidth !== width))
       ) {
         parent.postMessage({ type: "notemora:resized", id }, origin);
         return;
@@ -153,7 +159,11 @@ export function listenForComparison(
           controller.signal,
         );
         const current = pageSize();
-        if (current.width !== width || current.height !== height) {
+        if (
+          !pageReady() ||
+          current.width !== width ||
+          current.height !== height
+        ) {
           canvas.width = 0;
           if (!controller.signal.aborted)
             parent.postMessage({ type: "notemora:resized", id }, origin);

@@ -48,6 +48,12 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("127.0.0.1:5292:8990", config["services"]["api"]["ports"])
         self.assertIn("127.0.0.1:55582:5432", config["services"]["db"]["ports"])
 
+    def test_compose_provides_working_space_for_the_inspector(self):
+        """Сборки и профили браузера помещаются в ограниченный tmpfs API."""
+        api = yaml.safe_load(Path("compose.yaml").read_text())["services"]["api"]
+        self.assertIn("/tmp:size=768m,mode=1777", api["tmpfs"])
+        self.assertEqual(api["mem_limit"], "2g")
+
     def test_ci_checks_code_without_publishing_or_using_repository_secrets(self):
         workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
         self.assertEqual(workflow["permissions"], {"contents": "read"})

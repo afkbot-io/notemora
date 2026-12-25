@@ -1,6 +1,5 @@
 """Проверка сборок во временном браузере без сессии кабинета."""
 
-import base64
 import json
 import mimetypes
 import os
@@ -8,6 +7,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from threading import BoundedSemaphore
 from urllib.parse import unquote, urlsplit
@@ -23,28 +24,50 @@ from .sites import active_site
 _slots = BoundedSemaphore(2)
 
 
-def source(db: Session, project: str, site_id: str, version: int, path: str) -> dict:
+@contextmanager
+def inspection_slot() -> Iterator[Path]:
+    """Резервирует место до чтения сборок и очищает файлы даже при таймауте."""
+    if not _slots.acquire(blocking=False):
+        raise HTTPException(429, "Все браузеры заняты. Повторите позже")
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            yield Path(folder)
+    except OSError as exc:
+        raise HTTPException(503, "Не удалось подготовить сборку") from exc
+    finally:
+        _slots.release()
+
+
+def source(db: Session, project: str, site_id: str, version: int, path: str, folder: Path) -> dict:
     """Читает только файлы доступной версии, не принимает внешние адреса."""
     site = active_site(db, site_id, version)
     if not site or site.project_id != project:
         raise HTTPException(404, "Версия сайта недоступна")
     build = db.get(PublishedSiteVersion, (site_id, version))
-    document, redirect = site_document(db, build, unquote(urlsplit(path).path).lstrip("/"))
+    document, redirect = site_document(
+        db, build, unquote(urlsplit(path).path).lstrip("/"), metadata_only=True
+    )
     if redirect:
         raise HTTPException(422, "Добавьте / в конце пути каталога")
     if not document:
         raise HTTPException(404, "Страница недоступна")
+    # Имена на диске генерирует сервер. В браузер передаём только запрошенные файлы.
     files = {}
-    for file in db.scalars(
-        select(PublishedSiteFile).where(
-            PublishedSiteFile.site_id == site_id, PublishedSiteFile.version == version
-        )
-    ):
-        files["/" + file.path] = {
-            "type": mimetypes.guess_type(file.path)[0] or "application/octet-stream",
-            "data": base64.b64encode(file.content).decode(),
+    query = (
+        select(PublishedSiteFile.path, PublishedSiteFile.content)
+        .where(PublishedSiteFile.site_id == site_id, PublishedSiteFile.version == version)
+        .execution_options(yield_per=8)
+    )
+    for index, (name, data) in enumerate(db.execute(query)):
+        file = folder / f"{version}-{index}"
+        file.write_bytes(data)
+        files["/" + name] = {
+            "type": mimetypes.guess_type(name)[0] or "application/octet-stream",
+            "file": str(file),
         }
-    return {"target": path, "document": files["/" + document.path]["data"], "files": files}
+    if "/" + document.path not in files:
+        raise HTTPException(404, "Версия сайта недоступна")
+    return {"target": path, "document": files["/" + document.path]["file"], "files": files}
 
 
 def _environment(home: str) -> dict[str, str]:
@@ -67,8 +90,6 @@ def _environment(home: str) -> dict[str, str]:
 
 def render(pages: list[dict], viewport: dict, image: bool) -> dict:
     """Ограничивает число браузеров, время работы и срок жизни временных файлов."""
-    if not _slots.acquire(blocking=False):
-        raise HTTPException(429, "Все браузеры заняты. Повторите позже")
     try:
         with tempfile.TemporaryDirectory() as home:
             with subprocess.Popen(
@@ -92,5 +113,3 @@ def render(pages: list[dict], viewport: dict, image: bool) -> dict:
                 return json.loads(output)
     except (OSError, ValueError) as exc:
         raise HTTPException(503, "Браузер недоступен") from exc
-    finally:
-        _slots.release()

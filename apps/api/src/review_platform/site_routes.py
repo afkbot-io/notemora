@@ -32,14 +32,21 @@ from .group_access import effective_role
 from .models import PublishedSite, PublishedSiteFile, PublishedSiteVersion, User
 from .schemas import ShortText, Wire
 from .site_documents import view_target
+from .site_quotas import (
+    MAX_JSON_FILES,
+    MIB,
+    SiteQuotas,
+    active_sites,
+    check_capacity,
+    project_limits,
+    retire_history,
+)
+from .site_release import Release
 from .site_thumbnails import gallery_cover, legacy_thumbnail
 from .site_versions import available_versions, sdk_source, version_deadline
 from .sites import (
     DEFAULT_DURATION_DAYS,
-    MAX_ARCHIVE,
     MAX_DURATION_DAYS,
-    MAX_ENTRIES,
-    MAX_SITES,
     PublishFile,
     active_publication,
     active_site,
@@ -60,7 +67,7 @@ class Duration(Wire):
 
 class PublishSiteFiles(Duration):
     name: ShortText
-    files: list[PublishFile] = Field(min_length=1, max_length=MAX_ENTRIES)
+    files: list[PublishFile] = Field(min_length=1, max_length=MAX_JSON_FILES)
     spa: bool = False
 
 
@@ -167,6 +174,7 @@ def list_site_versions(
         "versions": [
             {
                 "version": build.version,
+                **({"releaseTag": build.release_tag} if build.release_tag else {}),
                 "publishedAt": build.published_at,
                 "expiresAt": version_deadline(site, build),
                 "url": f"{url}?__notemora_version={build.version}",
@@ -234,11 +242,13 @@ def publish_files(
     db: Session = Depends(db_session),
 ):
     publisher(db, principal, str(project_id))
+    limits = project_limits(db, str(project_id), lock=True)
     return save_site(
         db,
         request.app.state.settings,
         str(project_id),
-        load_site_files(body.files),
+        limits,
+        load_site_files(body.files, limits),
         body.name,
         body.spa,
         owner_id=principal.user.id,
@@ -257,11 +267,13 @@ def replace_files(
     db: Session = Depends(db_session),
 ):
     publisher(db, principal, str(project_id))
+    limits = project_limits(db, str(project_id), lock=True)
     return save_site(
         db,
         request.app.state.settings,
         str(project_id),
-        load_site_files(body.files),
+        limits,
+        load_site_files(body.files, limits),
         body.name,
         body.spa,
         str(site_id),
@@ -278,17 +290,7 @@ def publish(
     db: Session = Depends(db_session),
 ):
     publisher(db, principal, str(project_id))
-    return save_site(
-        db,
-        request.app.state.settings,
-        str(project_id),
-        unpack_site(upload.file.file.read(MAX_ARCHIVE + 1)),
-        upload.name,
-        upload.spa,
-        owner_id=principal.user.id,
-        folder_id=upload.folder_id,
-        duration_days=upload.duration_days,
-    )
+    return save_archive(db, request, str(project_id), upload, principal.user.id)
 
 
 @router.put(project_path + "/{site_id}")
@@ -303,15 +305,75 @@ def replace(
     publisher(db, principal, str(project_id))
     if upload.folder_id is not None:
         raise HTTPException(422, "Переместите сайт отдельно от обновления сборки")
+    return save_archive(db, request, str(project_id), upload, principal.user.id, str(site_id))
+
+
+def save_archive(
+    db: Session,
+    request: Request,
+    project_id: str,
+    upload: SiteUpload,
+    owner_id: str,
+    site_id: str | None = None,
+) -> dict:
+    """Распаковывает один раз, проверяет повтор до увеличения номера версии."""
+    settings = request.app.state.settings
+    limits = project_limits(db, project_id, lock=True)
+    private = request.headers.get("X-Require-Private")
+    if private is not None and private != "true":
+        raise HTTPException(422, "Для закрытого релиза укажите X-Require-Private: true")
+    if (
+        private
+        and site_id
+        and db.scalar(
+            select(PublishedSite.share_id).where(
+                PublishedSite.id == site_id, PublishedSite.project_id == project_id
+            )
+        )
+    ):
+        raise HTTPException(409, "Сначала отключите публичный доступ к сайту.")
+    files = unpack_site(upload.file.file.read(limits.max_archive_mib * MIB + 1), limits)
+    metadata = (
+        site_id,
+        upload.name.strip(),
+        upload.spa,
+        upload.duration_days,
+        str(upload.folder_id),
+    )
+    release = Release.from_upload(
+        request.headers.get("Idempotency-Key"),
+        request.headers.get("X-Release-Tag"),
+        files,
+        metadata,
+    )
+    previous = release.replay(db, project_id, site_id)
+    if previous:
+        site, build = previous
+        if not active_site(db, site.id, build.version):
+            raise HTTPException(409, "Срок хранения публикации истёк")
+        result = serialize_site(db, settings, site)
+        result.update(
+            version=build.version,
+            publishedAt=build.published_at,
+            spa=build.spa,
+            expiresAt=version_deadline(site, build),
+        )
+        if site.version != build.version:
+            result["url"] += f"?__notemora_version={build.version}"
+        return result
     return save_site(
         db,
-        request.app.state.settings,
-        str(project_id),
-        unpack_site(upload.file.file.read(MAX_ARCHIVE + 1)),
+        settings,
+        project_id,
+        limits,
+        files,
         upload.name,
         upload.spa,
-        str(site_id),
+        site_id,
         duration_days=upload.duration_days,
+        owner_id=owner_id,
+        folder_id=upload.folder_id,
+        release=release,
     )
 
 
@@ -319,6 +381,7 @@ def save_site(
     db: Session,
     settings: Settings,
     project_id: str,
+    limits: SiteQuotas,
     files: dict[str, bytes],
     name: str,
     spa: bool,
@@ -327,6 +390,7 @@ def save_site(
     duration_days: int | None = None,
     owner_id: str | None = None,
     folder_id: UUID | None = None,
+    release: Release = Release(),
 ) -> dict:
     if settings.environment == "production" and not sdk_source(settings, "review.js").is_file():
         raise HTTPException(503, "Сборка виджета Notemora недоступна на сервере")
@@ -334,15 +398,9 @@ def save_site(
         raise HTTPException(422, "Укажите название сайта без управляющих символов")
     cover_path, thumbnail = gallery_cover(files)
     if site_id is None:
-        lock_catalog(db, project_id)
         destination = site_folder(db, project_id, folder_id)
-        count = db.scalar(
-            select(func.count())
-            .select_from(PublishedSite)
-            .where(PublishedSite.project_id == project_id, active_publication(utcnow()))
-        )
-        if count >= MAX_SITES:
-            raise HTTPException(409, f"В проекте может быть до {MAX_SITES} активных сайтов")
+        if active_sites(db, project_id) >= limits.max_sites:
+            raise HTTPException(409, f"В проекте может быть до {limits.max_sites} активных сайтов")
         site = PublishedSite(
             project_id=project_id,
             version=1,
@@ -372,8 +430,17 @@ def save_site(
         site.published_at + timedelta(days=site.duration_days) if site.duration_days else None
     )
     db.flush()
+    if site_id:
+        retire_history(db, project_id, limits, site_id=site.id, allow_prune=True)
+    size_bytes = sum(map(len, files.values()))
+    check_capacity(db, project_id, limits, size_bytes)
     db.add(
         PublishedSiteVersion(
+            size_bytes=size_bytes,
+            retention_days=limits.version_days,
+            request_key=release.key,
+            request_digest=release.digest,
+            release_tag=release.tag,
             site_id=site.id,
             version=site.version,
             spa=spa,

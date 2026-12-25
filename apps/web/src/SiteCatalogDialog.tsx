@@ -1,8 +1,4 @@
-import {
-  maxArchiveMiB,
-  maxDurationDays,
-  defaultDurationDays,
-} from "./site-limits";
+import { maxDurationDays, defaultDurationDays } from "./site-limits";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod/mini";
@@ -139,7 +135,7 @@ function OwnerField({
 }
 
 /** Сохраняет нативный выбор файла и отображает имя архива на русском. */
-function ArchiveField() {
+function ArchiveField({ maxArchiveMiB }: { maxArchiveMiB: number }) {
   const [name, setName] = useState("");
   return (
     <label>
@@ -215,6 +211,7 @@ function DurationField({ site }: { site?: Site }) {
 }
 
 export function CatalogDialog({
+  maxArchiveMiB,
   task,
   folders,
   parent,
@@ -225,6 +222,7 @@ export function CatalogDialog({
   submit,
   close,
 }: {
+  maxArchiveMiB: number;
   task: CatalogTask;
   folders: ReadonlyMap<string, SiteFolder>;
   parent: SiteLocation;
@@ -266,7 +264,9 @@ export function CatalogDialog({
               />
             </label>
           )}
-          {task.kind === "publish" && <ArchiveField />}
+          {task.kind === "publish" && (
+            <ArchiveField maxArchiveMiB={maxArchiveMiB} />
+          )}
           {(task.kind === "new-folder" ||
             (task.kind === "publish" && !existing)) && (
             <FolderField
